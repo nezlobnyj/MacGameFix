@@ -232,6 +232,32 @@ struct Game: Decodable, Identifiable, Hashable {
         return false
     }
 
+    /// Derive roots only from declared executable/layout information. No bottle crawl.
+    func root(for executable: URL) -> URL? {
+        guard ([exe] + (alsoRuns ?? [])).contains(where: { $0.caseInsensitiveCompare(executable.lastPathComponent) == .orderedSame }) else { return nil }
+        let parent = executable.deletingLastPathComponent()
+        var candidates: [URL] = []
+        let components = carrierDir.split(separator: "/").map(String.init)
+        if !components.isEmpty {
+            var root = parent
+            var matches = true
+            for component in components.reversed() {
+                if root.lastPathComponent.caseInsensitiveCompare(component) != .orderedSame { matches = false; break }
+                root.deleteLastPathComponent()
+            }
+            if matches { candidates.append(root) }
+        }
+        if parent.lastPathComponent.lowercased() == "win64",
+           parent.deletingLastPathComponent().lastPathComponent.lowercased() == "binaries" {
+            candidates.append(parent.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        }
+        candidates.append(parent)
+        return candidates.first { candidate in
+            (carrierDir.isEmpty || FileManager.default.fileExists(atPath: candidate.appendingPathComponent(carrierDir).path))
+                && isRooted(at: candidate)
+        }?.resolvingSymlinksInPath().standardizedFileURL
+    }
+
     /// Whose work the fix is, and for one being tested, that nobody has validated it
     /// yet: added to the game's help in Games.
     var aboutTesting: String {
@@ -408,6 +434,16 @@ enum Libraries {
         return found
     }
 
+    static func nativeSteamLibraries() -> [URL] {
+        let steam = home.appendingPathComponent("Library/Application Support/Steam")
+        var folders = [steam.appendingPathComponent("steamapps/common")]
+        for relative in ["config/libraryfolders.vdf", "steamapps/libraryfolders.vdf"] {
+            guard let text = try? String(contentsOf: steam.appendingPathComponent(relative), encoding: .utf8) else { continue }
+            folders += paths(in: text).filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).appendingPathComponent("steamapps/common") }
+        }
+        return folders
+    }
+
     /// The steamapps/common of the Steam inside each CrossOver bottle, wherever its
     /// libraries are.
     static func bottleLibraries() -> [URL] {
@@ -426,23 +462,57 @@ enum Libraries {
         return found
     }
 
-    /// Bottle directories in every root a CrossOver on this Mac uses: the default
-    /// one, and any CX_BOTTLE_PATH a copy's etc/CrossOver.conf redirects to.
-    static func bottles() -> [URL] {
+    /// CrossOver's preference, default root and roots configured by installed copies.
+    static func bottleRoots() -> [URL] {
+        // Disposable-home tests must never reconcile the user's real bottles.
+        if ProcessInfo.processInfo.environment["MACGAMEFIX_HOME"] != nil {
+            return bottleRoots(home: home, configuredPath: nil, configurationFiles: [])
+        }
         let fm = FileManager.default
-        var roots = [home.appendingPathComponent("Library/Application Support/CrossOver/Bottles")]
-        let apps = ((try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Applications"),
-                                                 includingPropertiesForKeys: nil)) ?? [])
-            + ((try? fm.contentsOfDirectory(at: home.appendingPathComponent("Applications"),
-                                            includingPropertiesForKeys: nil)) ?? [])
-        for app in apps where app.pathExtension == "app" {
-            let conf = app.appendingPathComponent("Contents/SharedSupport/CrossOver/etc/CrossOver.conf")
+        let apps = [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")]
+            .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
+            .filter { $0.pathExtension == "app" }
+        return bottleRoots(home: home,
+                           configuredPath: UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "BottleDir"),
+                           configurationFiles: apps.map { $0.appendingPathComponent("Contents/SharedSupport/CrossOver/etc/CrossOver.conf") })
+    }
+
+    static func bottleRoots(home: URL, configuredPath: String?, configurationFiles: [URL]) -> [URL] {
+        var paths = [home.appendingPathComponent("Library/Application Support/CrossOver/Bottles").path]
+        if let configuredPath { paths.append(configuredPath) }
+        for conf in configurationFiles {
             guard let text = try? String(contentsOf: conf, encoding: .utf8) else { continue }
-            for line in text.split(separator: "\n") where line.hasPrefix("\"CX_BOTTLE_PATH\"") {
-                let parts = line.split(separator: "\"")
-                if let v = parts.last, v.hasPrefix("/") { roots.append(URL(fileURLWithPath: String(v))) }
+            for line in text.split(separator: "\n") {
+                let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
+                if parts.count >= 5, parts[1] == "CX_BOTTLE_PATH" { paths.append(String(parts[3])) }
             }
         }
+        var seen = Set<String>()
+        return paths.compactMap { path in
+            let expanded = path == "~" ? home.path : path.hasPrefix("~/") ? home.path + path.dropFirst() : path
+            guard expanded.hasPrefix("/") else { return nil }
+            let url = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+                  seen.insert(url.path).inserted else { return nil }
+            return url
+        }
+    }
+
+    /// CrossOver's System Integration preference; a configured but unavailable
+    /// folder remains authoritative rather than silently scanning another folder.
+    static func programsFolder(home: URL = Paths.home, configuredPath: String? = nil) -> URL {
+        let value = configuredPath ?? (ProcessInfo.processInfo.environment["MACGAMEFIX_HOME"] == nil
+            ? UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "ProgramsFolderPath") : nil)
+        guard let value, !value.isEmpty else { return home.appendingPathComponent("Applications/CrossOver") }
+        let path = value.hasPrefix("~/") ? home.path + value.dropFirst() : value
+        return URL(fileURLWithPath: path).standardizedFileURL
+    }
+
+    /// Actual bottles beneath all configured roots.
+    static func bottles() -> [URL] {
+        let fm = FileManager.default
+        let roots = bottleRoots()
         var out: [URL] = []
         var seen = Set<String>()
         for root in roots {
@@ -487,6 +557,9 @@ enum Libraries {
     static func prefixes(for folder: URL) -> [Prefix] {
         let fm = FileManager.default
         var out: [Prefix] = []
+        for bottle in bottles() where folder.resolvingSymlinksInPath().path.hasPrefix(bottle.appendingPathComponent("drive_c").resolvingSymlinksInPath().path + "/") {
+            out.append(Prefix(kind: .bottle, path: bottle.resolvingSymlinksInPath()))
+        }
         let common = folder.deletingLastPathComponent()
         let steamapps = common.deletingLastPathComponent()
         if common.lastPathComponent == "common", steamapps.lastPathComponent == "steamapps" {
@@ -512,7 +585,8 @@ enum Libraries {
                 if declared.contains(library) { out.append(Prefix(kind: .bottle, path: bottle)) }
             }
         }
-        return out
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.path.resolvingSymlinksInPath().path).inserted }
     }
 
     private static func installDir(in acf: String) -> String? {
@@ -536,7 +610,7 @@ func gameKey(_ folder: URL, _ name: String) -> String {
 extension Libraries {
     /// Every supported game in these libraries, with the prefixes a fix that
     /// writes registry keys could use and what the game runs on.
-    static func find(_ games: [Game], extra: [URL]) -> (libraries: [URL], hits: [Hit]) {
+    static func find(_ games: [Game], extra: [URL], shortcuts: [InstalledGame]? = nil) -> (libraries: [URL], hits: [Hit]) {
         let fm = FileManager.default
         let libs = all(extra: extra)
         var hits: [Hit] = []
@@ -548,7 +622,7 @@ extension Libraries {
                 .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
             for folder in candidates {
                 for g in games where g.isRooted(at: folder) {
-                    let key = folder.standardizedFileURL.path + "|" + g.name
+                    let key = gameKey(folder, g.name)
                     guard seen.insert(key).inserted else { continue }
                     var h = Hit(game: g, folder: folder)
                     if g.needsPrefix {
@@ -556,6 +630,33 @@ extension Libraries {
                         h.chosen = Array(h.prefixes.prefix(1))
                     }
                     hits.append(h)
+                }
+            }
+        }
+        let shortcuts = shortcuts ?? CrossOverShortcuts.installed()
+        let index = Dictionary(grouping: games.flatMap { game in
+            ([game.exe] + (game.alsoRuns ?? [])).map { ($0.lowercased(), game) }
+        }, by: { $0.0 })
+        for shortcut in shortcuts {
+            guard let executable = shortcut.executable else { continue }
+            let matches: [(Game, URL)] = (index[executable.lastPathComponent.lowercased()] ?? []).compactMap { _, game in
+                guard !game.inApp, let root = game.root(for: executable) else { return nil }
+                return (game, root)
+            }
+            // Executable aliases must identify one catalog entry, never an arbitrary winner.
+            guard Set(matches.map { $0.0.name }).count == 1 else { continue }
+            for (game, root) in matches {
+                let known = shortcut.bottle.map { Prefix(kind: .bottle, path: $0) }
+                if let i = hits.firstIndex(where: { $0.key == gameKey(root, game.name) }) {
+                    if game.needsPrefix, let known, !hits[i].prefixes.contains(known) { hits[i].prefixes.append(known) }
+                } else {
+                    var hit = Hit(game: game, folder: root)
+                    if game.needsPrefix {
+                        hit.prefixes = prefixes(for: root)
+                        if let known, !hit.prefixes.contains(known) { hit.prefixes.append(known) }
+                        hit.chosen = known.map { [$0] } ?? Array(hit.prefixes.prefix(1))
+                    }
+                    hits.append(hit)
                 }
             }
         }
@@ -874,4 +975,81 @@ func isRunning(_ game: Game) -> Bool {
     let exes = ([game.exe] + (game.alsoRuns ?? [])).map { $0.lowercased() }
     return String(decoding: data, as: UTF8.self).lowercased()
         .split(separator: "\n").contains { line in exes.contains { line.contains($0) } }
+}
+
+/// The installed library is independent of whether the patch catalog covers it.
+struct LibraryEntry: Identifiable {
+    var profile: InstalledGame
+    let folder: URL
+    var hitID: String?
+    var steamBottles: [URL] = []
+    var nativeSteam = false
+    var id: String { profile.appid + "|" + folder.resolvingSymlinksInPath().path }
+}
+
+enum GameLibrary {
+    struct Snapshot {
+        var libraries: [URL]
+        var hits: [Hit]
+        var entries: [LibraryEntry]
+        var shortcuts: [InstalledGame]
+    }
+
+    static func scan(catalog: [Game], extra: [URL]) -> Snapshot {
+        let shortcuts = CrossOverShortcuts.installed()
+        let patches = Libraries.find(catalog, extra: extra, shortcuts: shortcuts)
+        return Snapshot(libraries: patches.libraries, hits: patches.hits,
+                        entries: assemble(steam: ProbeGames.all(extra: extra), shortcuts: shortcuts, hits: patches.hits), shortcuts: shortcuts)
+    }
+
+    static func assemble(steam: [ProbeGame], shortcuts: [InstalledGame], hits: [Hit]) -> [LibraryEntry] {
+        let nativeLibraries = Set(Libraries.nativeSteamLibraries().map { $0.resolvingSymlinksInPath().path })
+        var entries = steam.map { game -> LibraryEntry in
+            let prefixes = Libraries.prefixes(for: game.folder)
+            return LibraryEntry(profile: InstalledGame(appid: game.appid, name: game.name), folder: game.folder,
+                                steamBottles: prefixes.filter { $0.kind == .bottle }.map(\.path),
+                                nativeSteam: nativeLibraries.contains(game.folder.deletingLastPathComponent().resolvingSymlinksInPath().path) || prefixes.isEmpty)
+        }
+        for shortcut in shortcuts {
+            guard let exe = shortcut.executable else { continue }
+            if let i = entries.firstIndex(where: { exe.path.hasPrefix($0.folder.resolvingSymlinksInPath().path + "/") }) {
+                // Keep Steam's profile ID/presets while using the friendly launcher name and exact launch source.
+                entries[i].profile.name = shortcut.name
+                entries[i].profile.executable = exe
+                entries[i].profile.launchScript = shortcut.launchScript
+                entries[i].profile.bottle = shortcut.bottle
+            } else {
+                let patch = hits.first { hit in
+                    hit.game.root(for: exe)?.path == hit.folder.resolvingSymlinksInPath().path
+                }
+                entries.append(LibraryEntry(profile: shortcut, folder: patch?.folder ?? exe.deletingLastPathComponent(), hitID: patch?.id))
+            }
+        }
+        for i in entries.indices where entries[i].hitID == nil {
+            entries[i].hitID = hits.first { hit in
+                hit.folder.resolvingSymlinksInPath().path == entries[i].folder.resolvingSymlinksInPath().path
+            }?.id
+        }
+        // Retain supported installations found through explicit patch folders too.
+        for hit in hits where !entries.contains(where: { $0.hitID == hit.id }) {
+            let executable = [hit.folder.appendingPathComponent(hit.game.exe),
+                              hit.folder.appendingPathComponent(hit.game.carrierDir).appendingPathComponent(hit.game.exe)]
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+            let profile = InstalledGame(appid: LocalGames.profileID(executable ?? hit.folder), name: hit.game.name,
+                                        executable: executable)
+            entries.append(LibraryEntry(profile: profile, folder: hit.folder, hitID: hit.id,
+                                        steamBottles: hit.prefixes.filter { $0.kind == .bottle }.map(\.path)))
+        }
+        var seen = Set<String>()
+        return entries.filter { seen.insert($0.id).inserted }
+            .sorted { ($0.profile.name, $0.id) < ($1.profile.name, $1.id) }
+    }
+
+    static func profiles(_ entries: [LibraryEntry]) -> [InstalledGame] {
+        var seen = Set<String>()
+        // Keep upstream's non-store Steam shortcuts, which have no appmanifest.
+        return (entries.map(\.profile) + SteamShortcuts.all())
+            .filter { seen.insert($0.appid).inserted }
+            .sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
+    }
 }

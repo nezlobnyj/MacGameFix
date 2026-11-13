@@ -498,9 +498,11 @@ enum Agent {
             // Which game each exe is, for the modules in a CrossOver bottle.
             PadExes.keep()
             var pad = PadStore.load()
-            let installed = SteamGames.installed()
+            let installed = SteamGames.installed(extra: LocalGames.folders)
             if pad.absorbLog(names: { Dictionary(installed.map { ($0.appid, $0.name) },
                                                  uniquingKeysWith: { a, _ in a }) }) { pad.save() }
+            pad.writeConfig(presets: PadPresets.load())
+            _ = LocalBottleProfiles.sync(store: pad, games: installed, bottles: Libraries.bottles())
             // What the store says of a newly installed game decides its XInput by default.
             if await pad.learnStore(installed) {
                 pad.save()

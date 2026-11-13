@@ -421,35 +421,61 @@ enum SteamStore {
     }
 }
 
-/// A Steam game on this Mac, or a game outside Steam the user added to it.
+/// A Steam app, a non-store game added to Steam, or a CrossOver shortcut.
 struct InstalledGame: Hashable, Identifiable {
     let appid: String
-    let name: String
-    /// Added to Steam as a non-Steam game: appid is the game id Steam gives it.
+    var name: String
+    /// Steam's shortcut game ID is retained for profiles written by Wine.
     var nonSteam = false
+    var executable: URL? = nil
+    var launchScript: URL? = nil
+    var bottle: URL? = nil
     var id: String { appid }
+    var isSteam: Bool { !LocalGames.isLocalID(appid) }
+}
+
+/// Added folders are shared with the background agent through the app's defaults.
+/// Local profiles use a reserved 19-digit numeric namespace understood by the
+/// existing Wine modules, without sending invented app IDs to Steam services.
+enum LocalGames {
+    static var folders: [URL] {
+        let added = (UserDefaults.standard.stringArray(forKey: "extraFolders") ?? []).map { URL(fileURLWithPath: $0) }
+        var seen = Set<String>()
+        return (added + Libraries.bottleRoots()).filter {
+            seen.insert($0.resolvingSymlinksInPath().standardizedFileURL.path).inserted
+        }
+    }
+
+    static func profileID(_ executable: URL) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in executable.resolvingSymlinksInPath().standardizedFileURL.path.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+        }
+        return "9" + String(format: "%018llu", hash % 1_000_000_000_000_000_000)
+    }
+
+    static func isLocalID(_ id: String) -> Bool { id.count == 19 && id.hasPrefix("9") }
+    static func identityLabel(_ id: String) -> String {
+        isLocalID(id) ? "Local profile \(id)" : SteamGames.label(id)
+    }
+
+    /// Local games come exclusively from CrossOver's named launchers.
+    static func catalog(shortcuts: [InstalledGame]? = nil) -> [InstalledGame] {
+        let shortcuts = shortcuts ?? CrossOverShortcuts.installed()
+        return Dictionary(shortcuts.map { ($0.appid, $0) }, uniquingKeysWith: { a, _ in a })
+            .values.sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
+    }
+
 }
 
 enum SteamGames {
     /// Steamworks' redistributables and such, which are not games.
     static let notGames: Set<String> = ["228980"]
 
-    /// Every app the Steam libraries hold, by its appmanifest, and every game
-    /// outside Steam the user added to it, by name.
-    static func installed(extra: [URL] = []) -> [InstalledGame] {
-        var found: [String: InstalledGame] = [:]
-        for game in SteamShortcuts.all() { found[game.appid] = game }
-        for common in Libraries.all(extra: extra) {
-            let steamapps = common.deletingLastPathComponent()
-            let files = (try? FileManager.default.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? []
-            for file in files where file.lastPathComponent.hasPrefix("appmanifest_") && file.pathExtension == "acf" {
-                guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
-                let fields = manifest(text)
-                guard let appid = fields["appid"], let name = fields["name"], !notGames.contains(appid) else { continue }
-                found[appid] = InstalledGame(appid: appid, name: name)
-            }
-        }
-        return found.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    /// Both tabs and the agent use the same Steam/shortcut identity merge.
+    static func installed(extra: [URL] = LocalGames.folders) -> [InstalledGame] {
+        GameLibrary.profiles(GameLibrary.assemble(steam: ProbeGames.all(extra: extra),
+                                                 shortcuts: CrossOverShortcuts.installed(), hits: []))
     }
 
     /// How a report or an issue names a game: its Steam app id, or what it is
@@ -612,8 +638,8 @@ struct PadStore: Codable, Equatable {
     /// Returns whether anything was learned.
     mutating func learnStore(_ installed: [InstalledGame]) async -> Bool {
         var learned = false
-        // A game outside Steam has no store page to ask.
-        for game in installed where !game.nonSteam && games[game.appid]?.dualSense == nil && games[game.appid]?.storeUnknown != true {
+        // Neither Steam shortcuts nor local CrossOver games have store pages.
+        for game in installed where game.isSteam && !game.nonSteam && games[game.appid]?.dualSense == nil && games[game.appid]?.storeUnknown != true {
             // No answer: the network is down or the store is busy; ask again next time.
             guard let answer = await SteamStore.dualSense(game.appid) else { break }
             var entry = games[game.appid] ?? PadGame(name: game.name)
@@ -741,7 +767,7 @@ extension PadStore {
         out += "- Made: \(stamp)\n"
         out += "- MacGameFix \(Catalog.appVersion); macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
             + "\(shell(["/usr/sbin/sysctl", "-n", "hw.model"]))\n"
-        out += "- Game: \(name), \(SteamGames.label(appid))\n"
+        out += "- Game: \(name), \(LocalGames.identityLabel(appid))\n"
         switch games[appid]?.dualSense {
         case true?: out += "- Steam store: lists the DualSense (category 57)\n"
         case false?: out += "- Steam store: does not list the DualSense\n"
@@ -798,7 +824,7 @@ extension PadStore {
     func shareIssue(appid: String, name: String, presets: [String: PadPreset]) -> URL? {
         Issue.new(template: "game-feel-settings.yml",
                   ["title": "[Settings] \(name)",
-                   "game": "\(name) (\(SteamGames.label(appid)))",
+                   "game": "\(name) (\(LocalGames.identityLabel(appid)))",
                    "settings": effective(appid, presets: presets).lines.joined(separator: "\n")])
     }
 
@@ -816,7 +842,7 @@ extension PadStore {
             .joined(separator: " · ")
         return Issue.new(template: "vibration-works.yml",
                          ["title": title,
-                          "game": "\(name) (\(SteamGames.label(appid)))",
+                          "game": "\(name) (\(LocalGames.identityLabel(appid)))",
                           "controller": session.controller ?? "",
                           "connection": session.connection ?? "",
                           "shown-as": session.shownAs ?? "",
@@ -863,12 +889,12 @@ struct PadSession {
 /// gives a process the Unix environment of its parent, and Steam's variables
 /// stay in the Windows one. CrossOver runs each process as a link named after
 /// its exe, though, so the modules look that name up here: "<exe in lower
-/// case>=<app id>" for each exe in a Steam library's game folder, four folders
-/// deep, that one game alone has. An exe two games share (a crash reporter, an
-/// engine's launcher) is left out, and so is a folder no appmanifest names.
+/// case>=<profile id>" for Steam executables and CrossOver shortcut targets.
+/// An exe name two profiles share (a crash reporter or an engine's launcher)
+/// is left out; an explicit local launch supplies its exact profile instead.
 enum PadExes {
     static var file: URL { Paths.support.appendingPathComponent("pad-exes.conf") }
-    private static let header = "# Written by MacGameFix; read by its Wine modules in a CrossOver bottle.\n"
+    private static let header = "# Written by MacGameFix (shortcut profiles); read by its Wine modules in a CrossOver bottle.\n"
 
     /// Each game of these libraries, by its appmanifest: its app id and its folder.
     static func games(in libraries: [URL]) -> [(appid: String, folder: URL)] {
@@ -889,17 +915,39 @@ enum PadExes {
         return out.sorted { ($0.appid, $0.folder.path) < ($1.appid, $1.folder.path) }
     }
 
-    static func map(_ games: [(appid: String, folder: URL)]) -> [String: String] {
+    /// Existing Steam runtime mapping, separate from local game discovery.
+    private static func steamExecutables(in folders: [URL]) -> [URL] {
         let fm = FileManager.default
-        var owner: [String: String] = [:]
-        var shared = Set<String>()
-        for game in games {
-            guard let walk = fm.enumerator(at: game.folder, includingPropertiesForKeys: nil,
+        var found = Set<URL>()
+        for folder in folders {
+            guard let walk = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
                                            options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in walk {
                 if walk.level > 4 { walk.skipDescendants(); continue }
+                if url.lastPathComponent.lowercased() == "windows",
+                   url.deletingLastPathComponent().lastPathComponent.lowercased() == "drive_c" {
+                    walk.skipDescendants()
+                    continue
+                }
+                guard url.pathExtension.lowercased() == "exe",
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                found.insert(url.resolvingSymlinksInPath().standardizedFileURL)
+            }
+        }
+        return found.sorted { $0.path < $1.path }
+    }
+
+    static func map(_ games: [(appid: String, folder: URL)]) -> [String: String] {
+        var owner: [String: String] = [:]
+        var shared = Set<String>()
+        for game in games {
+            if game.folder.pathExtension.lowercased() == "exe" {
+                let key = game.folder.lastPathComponent.lowercased()
+                if let other = owner[key], other != game.appid { shared.insert(key) } else { owner[key] = game.appid }
+                continue
+            }
+            for url in steamExecutables(in: [game.folder]) {
                 let key = url.lastPathComponent.lowercased()
-                guard key.hasSuffix(".exe") else { continue }
                 if let other = owner[key], other != game.appid { shared.insert(key) } else { owner[key] = game.appid }
             }
         }
@@ -910,9 +958,16 @@ enum PadExes {
     /// Writes the file when the games are not the ones it was written for, or
     /// after half an hour, since an update can bring a new exe; whether it changed.
     @discardableResult
-    static func keep(libraries: [URL] = Libraries.all(extra: []), now: Date = Date()) -> Bool {
+    static func keep(libraries: [URL] = Libraries.all(extra: LocalGames.folders), now: Date = Date(), shortcuts: [InstalledGame]? = nil) -> Bool {
         let fm = FileManager.default
-        let games = games(in: libraries)
+        var games = games(in: libraries)
+        let steamRoots = games.map { $0.folder.resolvingSymlinksInPath().path + "/" }
+        for local in LocalGames.catalog(shortcuts: shortcuts) {
+            guard let executable = local.executable,
+                  !steamRoots.contains(where: { executable.path.hasPrefix($0) }) else { continue }
+            // Map only the selected executable, not its neighbours' helper programs.
+            games.append((local.appid, executable))
+        }
         // FNV-1a, which is the same in every launch (Swift's Hasher is not).
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in games.map({ "\($0.appid)\t\($0.folder.path)\n" }).joined().utf8 {
@@ -932,5 +987,256 @@ enum PadExes {
         try? fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
         try? text.write(to: file, atomically: true, encoding: .utf8)
         return true
+    }
+}
+
+/// Runs the originating CrossOver shortcut wrapper, preserving its engine,
+/// Windows .lnk arguments and working-directory behavior.
+enum LocalGameLaunch {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static func environment(game: InstalledGame, inherited: [String: String]) throws -> [String: String] {
+        guard let bottle = game.bottle else { throw Failure(message: "This shortcut has no originating bottle. Use Look Again to refresh it.") }
+        var env = inherited
+        env["WINEPREFIX"] = bottle.path
+        env["CX_BOTTLE"] = bottle.lastPathComponent
+        env["CX_BOTTLE_PATH"] = bottle.deletingLastPathComponent().path
+        return env
+    }
+
+    static func start(game: InstalledGame) throws {
+        guard let script = game.launchScript, let bottle = game.bottle,
+              FileManager.default.fileExists(atPath: script.path),
+              FileManager.default.fileExists(atPath: bottle.appendingPathComponent("cxbottle.conf").path) else {
+            throw Failure(message: "The originating CrossOver shortcut or bottle is missing. Use Look Again to refresh it.")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path]
+        process.environment = try environment(game: game, inherited: ProcessInfo.processInfo.environment)
+        try process.run()
+    }
+}
+
+/// CrossOver's bin/wine reads [EnvironmentVariables] before starting Wine.
+/// One configured game per bottle selects its profile for normal CrossOver launches.
+enum LocalBottleProfiles {
+    static let marker = "; MacGameFix local controller profile: "
+    static let variable = "STEAM_COMPAT_APP_ID"
+
+    static func bottle(containing executable: URL) -> URL? {
+        var directory = executable.resolvingSymlinksInPath().deletingLastPathComponent()
+        while directory.path != "/" {
+            if directory.lastPathComponent.lowercased() == "drive_c" {
+                let bottle = directory.deletingLastPathComponent()
+                if FileManager.default.fileExists(atPath: bottle.appendingPathComponent("cxbottle.conf").path) {
+                    return bottle
+                }
+            }
+            directory.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    /// Removes only an intact owned pair, preserving all unrelated configuration.
+    static func configuration(_ original: String, profile: String?) throws -> String {
+        let newline = original.contains("\r\n") ? "\r\n" : "\n"
+        var lines = original.components(separatedBy: newline)
+        var index = 0
+        while index < lines.count {
+            if lines[index].hasPrefix(marker) {
+                let id = String(lines[index].dropFirst(marker.count))
+                guard LocalGames.isLocalID(id), index + 1 < lines.count,
+                      lines[index + 1] == "\"\(variable)\" = \"\(id)\"" else {
+                    throw LocalGameLaunch.Failure(message: "The managed controller profile was edited outside MacGameFix; its bottle configuration was left unchanged.")
+                }
+                lines.removeSubrange(index...index + 1)
+            } else { index += 1 }
+        }
+        guard let profile else { return lines.joined(separator: newline) }
+        guard LocalGames.isLocalID(profile), profile.allSatisfy(\.isNumber) else {
+            throw LocalGameLaunch.Failure(message: "Invalid local controller profile identity.")
+        }
+        var section = ""
+        var envHeader: Int?
+        for (i, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
+                section = trimmed.lowercased()
+                if section == "[environmentvariables]" {
+                    guard envHeader == nil else { throw LocalGameLaunch.Failure(message: "Duplicate bottle environment sections; configuration was left unchanged.") }
+                    envHeader = i
+                }
+            } else if section == "[environmentvariables]", !trimmed.hasPrefix(";"), !trimmed.hasPrefix("#") {
+                let key = trimmed.components(separatedBy: "=").first?
+                    .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\""))) ?? ""
+                if ["SteamAppId", "SteamGameId", variable].contains(key) {
+                    throw LocalGameLaunch.Failure(message: "This bottle already sets \(key). Remove that conflicting game identity in CrossOver before enabling a local controller profile.")
+                }
+            }
+        }
+        let pair = [marker + profile, "\"\(variable)\" = \"\(profile)\""]
+        if let header = envHeader { lines.insert(contentsOf: pair, at: header + 1) }
+        else {
+            if lines.last == "" { lines.removeLast() }
+            lines += ["", "[EnvironmentVariables]"] + pair + [""]
+        }
+        return lines.joined(separator: newline)
+    }
+
+    /// Reconciles persisted identities too, so resetting/removing a profile undoes
+    /// its owned environment entry. Existing Wine sessions pick it up after exit.
+    static func sync(store: PadStore, games: [InstalledGame], bottles: [URL]) -> [String: String] {
+        let lock = InstallLock()
+        defer { lock.release() }
+        var byBottle: [String: [InstalledGame]] = [:]
+        var notes: [String: String] = [:]
+        for game in games where !game.isSteam {
+            guard let executable = game.executable, let bottle = game.bottle ?? bottle(containing: executable) else {
+                notes[game.appid] = "No containing CrossOver bottle found. Use Launch to choose one."
+                continue
+            }
+            byBottle[bottle.path, default: []].append(game)
+        }
+        let roots = Set(bottles.map { $0.resolvingSymlinksInPath().path }).union(byBottle.keys)
+        for path in roots {
+            let bottle = URL(fileURLWithPath: path, isDirectory: true)
+            let local = byBottle[path] ?? []
+            let configured = local.filter { game in
+                guard let entry = store.games[game.appid] else { return false }
+                return !entry.options.isEmpty || entry.diagnose
+            }
+            let file = bottle.appendingPathComponent("cxbottle.conf")
+            do {
+                let original = try String(contentsOf: file, encoding: .utf8)
+                let profile = configured.count == 1 ? configured[0].appid : nil
+                // Ambiguous bottles have no persisted profile: never keep an old winner.
+                let updated = try configuration(original, profile: profile)
+                if updated != original {
+                    guard (try String(contentsOf: file, encoding: .utf8)) == original else {
+                        throw LocalGameLaunch.Failure(message: "CrossOver changed this bottle's settings; try again.")
+                    }
+                    try updated.write(to: file, atomically: true, encoding: .utf8)
+                }
+                for game in local {
+                    if configured.count > 1 {
+                        notes[game.appid] = "Multiple configured profiles share this bottle. Normal launches cannot choose between them; use separate bottles."
+                    } else if profile == game.appid {
+                        notes[game.appid] = "Profile enabled for normal CrossOver launches. Fully quit this bottle before the next launch."
+                    } else if profile != nil {
+                        notes[game.appid] = "This bottle uses another executable's configured profile (one game per bottle)."
+                    } else {
+                        notes[game.appid] = "Uses Every Game's Settings. Customize this game to enable its profile for normal CrossOver launches."
+                    }
+                }
+            } catch {
+                for game in local { notes[game.appid] = error.localizedDescription }
+            }
+        }
+        return notes
+    }
+}
+
+/// Reads CrossOver's launcher metadata; never executes a shortcut or its script.
+enum CrossOverShortcuts {
+    static func words(_ text: String) -> [String]? {
+        var words: [String] = [], word = ""
+        var quote: Character?, escaped = false, started = false
+        for char in text {
+            if escaped { word.append(char); escaped = false; started = true; continue }
+            if char == "\\", quote != "'" { escaped = true; continue }
+            if let current = quote {
+                if char == current { quote = nil } else { word.append(char) }
+                started = true
+            } else if char == "\"" || char == "'" { quote = char; started = true }
+            else if char.isWhitespace {
+                if started { words.append(word); word = ""; started = false }
+            } else { word.append(char); started = true }
+        }
+        guard quote == nil, !escaped else { return nil }
+        if started { words.append(word) }
+        return words
+    }
+
+    /// MS-SHLLINK LinkInfo local path, with bounds checks and Unicode support.
+    /// https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/6813269d-0cc8-4be2-933f-e96e8e3412dc
+    static func linkTarget(_ data: Data) -> String? {
+        let bytes = Array(data)
+        func integer(_ offset: Int, _ count: Int = 4) -> Int? {
+            guard offset >= 0, offset <= bytes.count - count else { return nil }
+            return (0..<count).reduce(0) { $0 | Int(bytes[offset + $1]) << ($1 * 8) }
+        }
+        guard bytes.count >= 76, integer(0) == 76,
+              Array(bytes[4..<20]) == [1,20,2,0,0,0,0,0,192,0,0,0,0,0,0,70],
+              let flags = integer(20), flags & 2 != 0 else { return nil }
+        var start = 76
+        if flags & 1 != 0 {
+            guard let size = integer(start, 2) else { return nil }
+            start += 2 + size
+        }
+        guard let size = integer(start), size >= 28, start <= bytes.count - size,
+              let header = integer(start + 4), header >= 28, header <= size,
+              let infoFlags = integer(start + 8), infoFlags & 1 != 0 else { return nil }
+        func string(_ field: Int, unicode: Bool) -> String? {
+            guard let offset = integer(start + field), offset >= header, offset < size else { return nil }
+            let begin = start + offset, limit = start + size, step = unicode ? 2 : 1
+            var end = begin
+            while end + step <= limit {
+                if bytes[end] == 0 && (!unicode || bytes[end + 1] == 0) {
+                    let data = Data(bytes[begin..<end])
+                    return String(data: data, encoding: unicode ? .utf16LittleEndian : .windowsCP1252)
+                }
+                end += step
+            }
+            return nil
+        }
+        if header >= 36, let path = string(28, unicode: true), !path.isEmpty { return path }
+        return string(16, unicode: false)
+    }
+
+    static func installed(directory: URL = Libraries.programsFolder(),
+                          bottles: [URL] = Libraries.bottles()) -> [InstalledGame] {
+        let fm = FileManager.default
+        guard let walk = fm.enumerator(at: directory, includingPropertiesForKeys: nil,
+                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        var found: [String: InstalledGame] = [:]
+        for case let app as URL in walk where app.pathExtension.lowercased() == "app" {
+            guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                  let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                  let command = info["CrossOverHelperCommand"] as? String,
+                  let commandWords = words(command), let first = commandWords.first else { continue }
+            var script = URL(fileURLWithPath: first)
+            var bottle: URL?
+            if let range = script.path.range(of: "/desktopdata/") {
+                let candidate = URL(fileURLWithPath: String(script.path[..<range.lowerBound]), isDirectory: true)
+                if fm.fileExists(atPath: candidate.appendingPathComponent("cxbottle.conf").path) { bottle = candidate }
+                else if let name = info["CXHelperAppBottleName"] as? String {
+                    let matches = bottles.filter { $0.lastPathComponent == name }
+                    if matches.count == 1 {
+                        bottle = matches[0]
+                        script = matches[0].appendingPathComponent("desktopdata/" + String(script.path[range.upperBound...]))
+                    }
+                }
+            }
+            guard let bottle, let text = try? String(contentsOf: script, encoding: .utf8),
+                  let exec = text.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("exec ") }),
+                  let args = words(String(exec)), let index = args.firstIndex(of: "--start"), index + 1 < args.count,
+                  var target = Libraries.translate(args[index + 1], inBottle: bottle) else { continue }
+            if target.pathExtension.lowercased() == "lnk" {
+                guard let link = try? Data(contentsOf: target), let path = linkTarget(link),
+                      let executable = Libraries.translate(path, inBottle: bottle) else { continue }
+                target = executable
+            }
+            guard target.pathExtension.lowercased() == "exe", fm.fileExists(atPath: target.path) else { continue }
+            target = target.resolvingSymlinksInPath().standardizedFileURL
+            let id = LocalGames.profileID(target)
+            // Finder's filename takes precedence over stale CFBundleName metadata.
+            let name = app.deletingPathExtension().lastPathComponent
+            if found[id] == nil { found[id] = InstalledGame(appid: id, name: name, executable: target, launchScript: script, bottle: bottle.resolvingSymlinksInPath()) }
+        }
+        return found.values.sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
     }
 }

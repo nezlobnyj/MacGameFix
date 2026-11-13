@@ -1052,6 +1052,19 @@ MG="$T/GM Library/steamapps/common/Mode Game"
 mkdir -p "$MG/Binaries/Win64" "$T/tmp" "$SUPPORT/Steam/steamapps/common/NP Game"
 : > "$MG/ModeGame.exe"; : > "$MG/Binaries/Win64/ModeGame-Win64-Shipping.exe"; : > "$MG/Other.exe"; : > "$MG/explorer.exe"
 : > "$SUPPORT/Steam/steamapps/common/NP Game/NPGame.exe"
+# Local Game Mode targets now come only from explicit CrossOver launchers.
+/usr/bin/python3 - "$MACGAMEFIX_HOME" "$GB" "$MG" <<'PYSHORTCUT'
+import pathlib, plistlib, sys
+home, bottle, game = map(pathlib.Path, sys.argv[1:])
+(bottle / 'cxbottle.conf').touch()
+for name, target in [('Mode Game', game / 'ModeGame.exe'), ('Mode Game Shipping', game / 'Binaries/Win64/ModeGame-Win64-Shipping.exe')]:
+    wrapper = bottle / 'desktopdata/cxmenu' / (name + '.lnk')
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text('#!/bin/sh\nexec "/CrossOver/bin/wine" --start "Z:' + str(target) + '" "$@"\n')
+    contents = home / 'Applications/CrossOver' / (name + '.app') / 'Contents'
+    contents.mkdir(parents=True, exist_ok=True)
+    (contents / 'Info.plist').write_bytes(plistlib.dumps({'CrossOverHelperCommand': '"' + str(wrapper) + '"', 'CXHelperAppBottleName': bottle.name}))
+PYSHORTCUT
 export MACGAMEFIX_TEMP_DIR="$T/tmp"
 WT="$T/tmp/winetemp-$(stat -f '%i-%z-%m' "$GW/x86_64-unix/wine")-12345678"
 mkdir -p "$WT"
@@ -1060,11 +1073,11 @@ ln -s "$T/elsewhere/wine" "$WT/Other.exe"
 COPY="$SUPPORT/MacGameFix/GameMode/CrossOver GM 27.0.0.41073 x86_64/CrossOver Game.app"
 ARMCOPY="$SUPPORT/MacGameFix/GameMode/CrossOver GM 27.0.0.41073 arm64/CrossOver Game.app"
 OUT="$("$BIN" --game-mode-keep 2>&1)"
-check '[ "$(readlink "$WT/ModeGame.exe")" = "$COPY/Contents/MacOS/ModeGame.exe" ] && [ "$(readlink "$WT/ModeGame-Win64-Shipping.exe")" = "$COPY/Contents/MacOS/ModeGame-Win64-Shipping.exe" ]' "each exe of a game gets a link in ntdll's folder for the loader, into the bundle"
+check '[ "$(readlink "$WT/ModeGame.exe")" = "$COPY/Contents/MacOS/ModeGame.exe" ] && [ "$(readlink "$WT/ModeGame-Win64-Shipping.exe")" = "$COPY/Contents/MacOS/ModeGame-Win64-Shipping.exe" ]' "each shortcut target gets a link in ntdll's folder for the loader, into the bundle"
 check '[ "$COPY/Contents/MacOS/ModeGame.exe" -ef "$COPY/Contents/MacOS/wine" ]' "under the exe's name, the bundle's copy of the loader, so the Dock names the game"
 check '[ -L "$WT/ModeGame.exe" ]' "ntdll's own link, in no bundle, is replaced"
 check '[ "$(readlink "$WT/Other.exe")" = "$T/elsewhere/wine" ]' "a link of somebody else's is left alone"
-check '[ ! -e "$WT/explorer.exe" ]' "Wine's own programs get none"
+check '[ ! -e "$WT/explorer.exe" ]' "an executable without a shortcut gets no generated Game Mode link"
 check '[ "$(plutil -extract CFBundleExecutable raw "$COPY/Contents/Info.plist")" = launcher ] && [ -x "$COPY/Contents/MacOS/launcher" ]' "the bundle's executable is a script, so the loader's own signature is not checked against the bundle"
 check '[ "$(plutil -extract LSApplicationCategoryType raw "$COPY/Contents/Info.plist")" = public.app-category.games ] && cmp -s "$COPY/Contents/MacOS/wine" "$GW/x86_64-unix/wine" && [ "$COPY/Contents/MacOS/ntdll.so" -ef "$GW/x86_64-unix/ntdll.so" ]' "the bundle says it is a game and holds a copy of the loader beside a link to its ntdll.so"
 WA="$T/tmp/winetemp-$(stat -f '%i-%z-%m' "$GW/aarch64-unix/wine.app/Contents/MacOS/wine")-$(stat -f '%.9Fm' "$GW/aarch64-unix/wine.app/Contents/MacOS/wine" | sed 's/.*\.//; s/^0*//; s/^$/0/')"

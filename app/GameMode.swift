@@ -151,42 +151,15 @@ enum GameMode {
         return (copy, changed)
     }
 
-    /// Where CrossOver's games are: every game folder of the Steam in each bottle,
-    /// wherever its libraries are, and each bottle's Program Files. The Mac's own
-    /// Steam is left out: its Windows games run from NotProton's runners, whose
-    /// loaders are not CrossOver's, and NotProton puts them in a game's bundle itself.
-    static func gameFolders() -> [URL] {
-        let fm = FileManager.default
-        var folders: [URL] = []
-        for common in Libraries.bottleLibraries() {
-            folders += ((try? fm.contentsOfDirectory(at: common, includingPropertiesForKeys: nil)) ?? [])
-                .sorted { $0.path < $1.path }
-        }
-        for bottle in Libraries.bottles() {
-            for name in ["Program Files", "Program Files (x86)"] {
-                folders.append(bottle.appendingPathComponent("drive_c").appendingPathComponent(name))
-            }
-        }
-        return folders
-    }
-
-    /// The exes in those folders, four folders deep, but for Wine's own programs,
-    /// which every CrossOver runs as well.
-    static func exeNames(in folders: [URL], excluding: Set<String>) -> Set<String> {
-        let fm = FileManager.default
-        var names = Set<String>()
-        var seen = Set<String>()   // APFS does not tell Launcher.exe from launcher.exe: one of them
-        for folder in folders {
-            guard let walk = fm.enumerator(at: folder, includingPropertiesForKeys: nil,
-                                           options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
-            for case let url as URL in walk {
-                if walk.level > 4 { walk.skipDescendants(); continue }
-                let name = url.lastPathComponent
-                let key = name.lowercased()
-                if key.hasSuffix(".exe"), !excluding.contains(key), seen.insert(key).inserted { names.insert(name) }
-            }
-        }
-        return names
+    /// Game Mode covers the same explicit launcher targets as Game Feel.
+    static func currentNames(_ loaders: [Loader], now: Date = Date(),
+                             shortcuts: [InstalledGame]? = nil) -> Set<String> {
+        let excluded = wineOwn(loaders)
+        return Set(LocalGames.catalog(shortcuts: shortcuts).compactMap { game in
+            guard let name = game.executable?.lastPathComponent,
+                  !excluded.contains(name.lowercased()) else { return nil }
+            return name
+        })
     }
 
     /// The exes Wine itself ships: services, explorer and the rest.
@@ -203,45 +176,26 @@ enum GameMode {
         return own
     }
 
-    /// What the last look through the game folders found, so that the agent's
-    /// two-minute pass does not walk every library each time.
-    private struct Scan: Codable {
-        var folders: [String]
-        var at: Date
-        var names: [String]
-    }
-
-    private static var scanFile: URL { root.appendingPathComponent("scan.json") }
-
-    /// The exe names, looked for again when the game folders change, or after half an hour.
-    static func currentNames(_ loaders: [Loader], now: Date = Date()) -> Set<String> {
-        let folders = gameFolders()
-        let paths = folders.map(\.path)
-        if let data = try? Data(contentsOf: scanFile), let scan = try? JSONDecoder().decode(Scan.self, from: data),
-           scan.folders == paths, now.timeIntervalSince(scan.at) < 1800 {
-            return Set(scan.names)
-        }
-        let names = exeNames(in: folders, excluding: wineOwn(loaders))
-        if let data = try? JSONEncoder().encode(Scan(folders: paths, at: now, names: names.sorted())) {
-            try? data.write(to: scanFile, options: .atomic)
-        }
-        return names
-    }
-
     /// Puts every bundle and link in place; what it changed, for the log.
     @discardableResult
-    static func keep() -> [String] {
+    static func keep(shortcuts: [InstalledGame]? = nil) -> [String] {
         let fm = FileManager.default
         let loaders = loaders()
         guard !loaders.isEmpty else { return [] }
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let names = currentNames(loaders)
+        let names = currentNames(loaders, shortcuts: shortcuts)
         var changed: [String] = []
         for loader in loaders {
             guard let bundled = makeBundle(for: loader), let dir = winetemp(for: loader.path) else { continue }
             let copy = bundled.copy
             if bundled.changed { register(bundle(for: loader)) }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            // Remove links left by the former executable scan or deleted shortcuts.
+            for link in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            where !names.contains(link.lastPathComponent) {
+                if let destination = try? fm.destinationOfSymbolicLink(atPath: link.path),
+                   destination.hasPrefix(root.path + "/") { try? fm.removeItem(at: link) }
+            }
             var linked = 0
             for name in names {
                 // The loader again under the exe's name, as ntdll's own link has it, so the

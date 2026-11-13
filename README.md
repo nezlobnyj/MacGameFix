@@ -1237,3 +1237,22 @@ and every release attaches the FFmpeg source tarball it was built from. NINJA
 GAIDEN 3's third-party DLLs, which the app carries for its fix, come with their
 notices and the LGPL's text in `fixes/ng3-THIRD-PARTY-LICENCES.md`, which also
 says where their source is.
+
+### CrossOver shortcut discovery and controller profiles
+
+Read CrossOver's ProgramsFolderPath and BottleDir preferences to discover named
+shortcuts and their exact executable, bottle and launch wrapper. Local profiles
+retain their executable-based identity when a shortcut is renamed. Steam profile
+IDs and separate installations are preserved when merging shortcut records.
+
+The shared discovery backend matches shortcut executable names and catalog
+layouts to supported patches without recursively scanning bottles. Game Mode
+uses the same shortcut targets and removes obsolete links.
+
+Game Feel supports local profiles. A single configured profile per bottle is
+selected for normal CrossOver launches through an owned STEAM_COMPAT_APP_ID
+entry in cxbottle.conf. Resetting the profile removes that entry; conflicting
+profiles and pre-existing identity overrides are reported rather than replaced.
+Fully quit the bottle before restarting to apply controller identity changes.
+
+Run bash app/test-local-games.sh for isolated discovery and profile tests.

@@ -33,6 +33,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class Model: ObservableObject {
     @Published var hits: [Hit] = []
+    @Published var libraryEntries: [LibraryEntry] = []
     @Published var libraries: [URL] = []
     @Published var log: [String] = []
     @Published var busy = false {
@@ -100,6 +101,7 @@ final class Model: ObservableObject {
     /// The Game Feel tab's options, observations and presets.
     @Published var pad = PadStore.load()
     @Published var padGames: [InstalledGame] = []
+    @Published var localProfileNotes: [String: String] = [:]
     /// Every Steam game's folder, for the Report tab, and the fix the catalog has
     /// for each one that has one, by ProbeGame.id.
     @Published var probeGames: [ProbeGame] = []
@@ -152,6 +154,7 @@ final class Model: ObservableObject {
                 self?.refreshEvents()
             }
         }
+        scanPad()
     }
 
     /// The catalog in use: the bundle's, or a newer verified download.
@@ -207,6 +210,7 @@ final class Model: ObservableObject {
         }
         settings.save()
         refreshEvents()
+        if on && !agentOn { setAgent(true) }
     }
 
     /// Adds a prefix to those a fix writes its registry keys into, or takes one
@@ -541,11 +545,13 @@ final class Model: ObservableObject {
         var list = extraFolders
         for u in panel.urls where !list.contains(u) { list.append(u) }
         extraFolders = list
+        scanPad()
         scan()
     }
 
     func removeExtra(_ url: URL) {
         extraFolders = extraFolders.filter { $0 != url }
+        scanPad()
         scan()
     }
 
@@ -555,12 +561,18 @@ final class Model: ObservableObject {
         guard !busy else { scanWaits = true; return }
         busy = true
         status = "Looking for games…"
-        let extra = extraFolders
+        let extra = LocalGames.folders
         let games = self.games
         Task {
-            let (libs, found) = await Task.detached { Libraries.find(games, extra: extra) }.value
-            libraries = libs
-            hits = found
+            let snapshot = await Task.detached { GameLibrary.scan(catalog: games, extra: extra) }.value
+            libraries = snapshot.libraries
+            hits = snapshot.hits
+            libraryEntries = snapshot.entries
+            let gameMode = settings.gameMode
+            await Task.detached {
+                PadExes.keep(libraries: snapshot.libraries, shortcuts: snapshot.shortcuts)
+                if gameMode { GameMode.keep(shortcuts: snapshot.shortcuts) }
+            }.value
             // A game kept applied keeps the prefixes it was marked with, of those still there.
             for i in hits.indices where hits[i].game.needsPrefix {
                 if let kept = settings.kept.first(where: { $0.key == hits[i].key }) {
@@ -577,9 +589,10 @@ final class Model: ObservableObject {
                 if let j = hits.firstIndex(where: { $0.id == id }) { hits[j] = probed }
             }
             busy = false
-            status = found.isEmpty ? "No supported game found in these folders." : "\(found.count) game(s) found."
+            status = "\(libraryEntries.count) game(s), \(hits.count) with available patches."
             // The CrossOver installs too, which a tab opened during this look could not ask for.
             if engineRows.isEmpty { scanEngine() }
+            await updatePadGames(GameLibrary.profiles(snapshot.entries))
         }
     }
 
@@ -619,16 +632,16 @@ final class Model: ObservableObject {
 
     /// Installs or removes the selected games' fixes, or those of `only`: the games the
     /// notice above the tabs names.
-    func apply(install: Bool, only: [Hit]? = nil) {
+    func apply(install: Bool, reinstall: Bool = false, keep: Bool = false, only: [Hit]? = nil) {
         guard !busy else { return }
         // A row waiting for a recipe is only removed: what MacGameFix kept for
         // the game's earlier builds goes.
-        let targets = (only ?? selected).filter { install ? $0.blocker == nil && $0.state != .installed : $0.state != .absent }
+        let targets = (only ?? selected).filter { install ? $0.blocker == nil && (reinstall || $0.state != .installed) : $0.state != .absent }
         guard !targets.isEmpty else {
             status = install ? "Nothing selected needs installing." : "Nothing selected is installed."
             return
         }
-        if install, !confirmGameApps(targets.filter(\.game.inApp)) { return }
+        if install, !confirmGameApps(targets.filter(\.game.inApp), keep: keep) { return }
         busy = true
         Task {
             var done = 0, failed = 0
@@ -662,7 +675,17 @@ final class Model: ObservableObject {
                     if code != 0 { failed += 1; h.outcome = "Failed — see the log" }
                     else if !took { failed += 1; h.outcome = "Did not take — see the log" }
                     // A success is already in the state beside it, and in the status line.
-                    else { h.outcome = nil }
+                    else {
+                        h.outcome = nil
+                        if install && keep {
+                            settings.kept.removeAll { $0.key == h.key }
+                            settings.kept.append(KeptGame(name: h.game.name, folder: h.folder.path,
+                                prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : []))
+                            settings.save()
+                            refreshEvents()
+                            if !agentOn { setAgent(true) }
+                        }
+                    }
                     h.selected = false
                     hits[j] = h
                     // Minutes went by: said where the user is now, the window may be closed or behind.
@@ -881,34 +904,117 @@ extension Model {
         }
     }
 
-    /// The Steam games on this Mac, and what the modules logged since the last look.
-    func scanPad() {
-        let extra = extraFolders
-        Task {
-            let games = await Task.detached { () -> [InstalledGame] in
-                // Which game each exe is, for the modules in a CrossOver bottle.
-                PadExes.keep()
-                return SteamGames.installed(extra: extra)
-            }.value
-            padGames = games
-            var store = PadStore.exists ? PadStore.load() : pad
-            if store.absorbLog(names: { Dictionary(games.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a }) }) {
-                store.save()
+    func patchAction(_ hit: Hit, install: Bool, reinstall: Bool = false, keep: Bool = false) {
+        guard !busy else { return }
+        for i in hits.indices { hits[i].selected = hits[i].id == hit.id && hits[i].selectable }
+        if !install && isKept(hit) { setKept(hit, false) }
+        apply(install: install, reinstall: reinstall, keep: keep)
+    }
+
+    func launch(_ entry: LibraryEntry, bottle: URL? = nil) {
+        if entry.profile.launchScript != nil { launchLocalGame(entry.profile); return }
+        if entry.profile.isSteam && bottle == nil {
+            if let url = URL(string: "steam://rungameid/" + entry.profile.appid) { NSWorkspace.shared.open(url) }
+            return
+        }
+        if let patch = hits.first(where: { $0.id == entry.hitID }), patch.game.inApp,
+           let appIndex = patch.game.carrierDir.split(separator: "/").firstIndex(where: { $0.lowercased().hasSuffix(".app") }) {
+            let components = patch.game.carrierDir.split(separator: "/")
+            let appPath = components[...appIndex].joined(separator: "/")
+            NSWorkspace.shared.open(entry.folder.appendingPathComponent(appPath))
+            return
+        }
+        var origin = bottle ?? entry.profile.bottle ?? entry.steamBottles.first
+        if origin == nil {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true; panel.canChooseFiles = false
+            panel.message = "This manually added game has no shortcut. Choose its existing CrossOver bottle."
+            guard panel.runModal() == .OK, let chosen = panel.url,
+                  FileManager.default.fileExists(atPath: chosen.appendingPathComponent("cxbottle.conf").path) else { return }
+            origin = chosen
+        }
+        guard let origin else { return }
+        var targets = Engine.targets().filter { $0.app != nil }
+        let matching = targets.filter { target in
+            let conf = target.root.appendingPathComponent("etc/CrossOver.conf")
+            return Libraries.bottleRoots(home: Paths.home, configuredPath: nil, configurationFiles: [conf])
+                .contains { $0.path == origin.deletingLastPathComponent().resolvingSymlinksInPath().path }
+        }
+        if !matching.isEmpty { targets = matching }
+        guard !targets.isEmpty else { status = "No CrossOver installation is available to launch this bottle."; return }
+        var selected = 0
+        if targets.count > 1 {
+            let alert = NSAlert()
+            alert.messageText = "Launch with CrossOver"
+            alert.informativeText = "Choose the installation for “\(origin.lastPathComponent)”."
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 400, height: 28))
+            picker.addItems(withTitles: targets.map(\.name))
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Launch"); alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            selected = picker.indexOfSelectedItem
+        }
+        do {
+            let process = Process()
+            process.executableURL = targets[selected].root.appendingPathComponent("bin/wine")
+            process.arguments = ["--bottle", origin.lastPathComponent, "--start",
+                                 entry.profile.isSteam ? "steam://rungameid/" + entry.profile.appid : (entry.profile.executable?.path ?? entry.folder.path)]
+            var env = ProcessInfo.processInfo.environment
+            env["WINEPREFIX"] = origin.path
+            env["CX_BOTTLE_PATH"] = origin.deletingLastPathComponent().path
+            process.environment = env
+            try process.run()
+        } catch { status = "Could not launch \(entry.profile.name): \(error.localizedDescription)" }
+    }
+
+    /// Launch the original shortcut in its own bottle, as CrossOver does.
+    func launchLocalGame(_ game: InstalledGame) {
+        do {
+            pad.writeConfig(presets: padPresets)
+            localProfileNotes = LocalBottleProfiles.sync(store: pad, games: padGames, bottles: Libraries.bottles())
+            PadExes.keep()
+            if settings.gameMode { GameMode.keep() }
+            try LocalGameLaunch.start(game: game)
+            status = "Started \(game.name) in \(game.bottle?.lastPathComponent ?? "its original bottle")."
+        } catch {
+            status = error.localizedDescription
+            let failure = NSAlert()
+            failure.messageText = "Could not launch \(game.name)"
+            failure.informativeText = error.localizedDescription
+            failure.runModal()
+        }
+    }
+
+    func scanPad() { scan() }
+
+    private func updatePadGames(_ games: [InstalledGame]) async {
+        padGames = games
+        var store = PadStore.exists ? PadStore.load() : pad
+        var namesChanged = false
+        for game in games {
+            if var entry = store.games[game.appid], entry.name != game.name {
+                entry.name = game.name
+                store.games[game.appid] = entry
+                namesChanged = true
             }
-            pad = store
-            // What the store says of each game decides its XInput by default.
-            if padAvailable, await store.learnStore(games) {
-                var fresh = PadStore.load()
-                for (appid, game) in store.games where game.dualSense != nil || game.storeUnknown {
-                    var entry = fresh.games[appid] ?? PadGame(name: game.name)
-                    entry.dualSense = game.dualSense
-                    entry.storeUnknown = game.storeUnknown
-                    fresh.games[appid] = entry
-                }
-                fresh.save()
-                fresh.writeConfig(presets: padPresets)
-                pad = fresh
+        }
+        if store.absorbLog(names: { Dictionary(games.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a }) }) || namesChanged {
+            store.save()
+        }
+        pad = store
+        localProfileNotes = LocalBottleProfiles.sync(store: store, games: games, bottles: Libraries.bottles())
+        // What the store says of each game decides its XInput by default.
+        if padAvailable, await store.learnStore(games) {
+            var fresh = PadStore.load()
+            for (appid, game) in store.games where game.dualSense != nil || game.storeUnknown {
+                var entry = fresh.games[appid] ?? PadGame(name: game.name)
+                entry.dualSense = game.dualSense
+                entry.storeUnknown = game.storeUnknown
+                fresh.games[appid] = entry
             }
+            fresh.save()
+            fresh.writeConfig(presets: padPresets)
+            pad = fresh
         }
     }
 
@@ -920,6 +1026,7 @@ extension Model {
         store.save()
         store.writeConfig(presets: padPresets)
         pad = store
+        localProfileNotes = LocalBottleProfiles.sync(store: store, games: padGames, bottles: Libraries.bottles())
     }
 
     /// The modules' diagnostics for one game, for a report.
@@ -938,7 +1045,7 @@ extension Model {
         guard savePadReport(game, as: "MacGameFix report") else { return }
         if let link = Issue.new(template: "controller.yml",
                                 ["title": "[Controller] \(game.name)",
-                                 "game": "\(game.name) (\(SteamGames.label(game.appid)))"]) {
+                                 "game": "\(game.name) (\(LocalGames.identityLabel(game.appid)))"]) {
             NSWorkspace.shared.open(link)
         }
     }
@@ -959,7 +1066,7 @@ extension Model {
     func padVibrates(_ game: InstalledGame) {
         guard savePadReport(game, as: "MacGameFix vibration report") else { return }
         let store = PadStore.exists ? PadStore.load() : pad
-        let presets = padPresets, extra = extraFolders
+        let presets = padPresets, extra = LocalGames.folders
         let log = (try? String(contentsOf: PadStore.log, encoding: .utf8)) ?? ""
         Task {
             let library = await Task.detached {
@@ -1000,7 +1107,7 @@ extension Model {
 
     /// Every Steam game's folder, looked for again, with the fix the catalog has for it.
     func scanProbe() {
-        let extra = extraFolders
+        let extra = LocalGames.folders
         Task {
             let (games, fixes) = await Task.detached { () -> ([ProbeGame], [String: String]) in
                 let games = ProbeGames.all(extra: extra)
@@ -1027,7 +1134,7 @@ extension Model {
         guard saveReport(text, as: "MacGameFix game report", for: game.name) else { return }
         if let link = Issue.new(template: "game-report.yml",
                                 ["title": "[Game] \(game.name)",
-                                 "game": "\(game.name) (\(SteamGames.label(game.appid)))",
+                                 "game": "\(game.name) (\(LocalGames.identityLabel(game.appid)))",
                                  "what": symptom.rawValue + ". "]) {
             NSWorkspace.shared.open(link)
         }
@@ -2009,6 +2116,10 @@ struct ControllersView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !model.padAvailable {
+                Text("Install the DualSense controllers improvement in Improvements to apply these settings to CrossOver games.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20)
+            }
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Every game").font(.headline)
@@ -2038,17 +2149,23 @@ struct ControllersView: View {
                         HStack(spacing: 10) {
                             PadCover(appid: game.appid, height: 42)
                             Text(game.name).foregroundStyle(ownOptions(game).isEmpty ? Color.primary : Color.accentColor)
+                                .help(game.executable?.path ?? game.name)
                         }
                         .padding(.vertical, 2)
                     }
-                    TableColumn("Settings") { game in Text(settings(game)).foregroundStyle(.secondary) }
+                    TableColumn("Settings") { game in
+                        VStack(alignment: .leading) {
+                            Text(settings(game))
+                            if let note = model.localProfileNotes[game.appid] { Text(note).font(.caption) }
+                        }.foregroundStyle(.secondary)
+                    }
                     TableColumn("Seen") { game in Text(seen(game)).foregroundStyle(.secondary) }
                 }
                 .onChange(of: selection) { _, id in
                     if let id, let game = model.padGames.first(where: { $0.id == id }) { editing = game }
                 }
                 HStack {
-                    Text(model.padGames.isEmpty ? "No Steam game, or game added to Steam, found."
+                    Text(model.padGames.isEmpty ? "No game found. Add a CrossOver shortcut in ~/Applications/CrossOver."
                          : filtered.isEmpty ? "No game matches." : "\(filtered.count) game(s)")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
