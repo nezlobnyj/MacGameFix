@@ -340,8 +340,8 @@ macOS turns Game Mode on for a game in front, in full screen, whose app says it
 is a game. A game in CrossOver never is one: CrossOver's Wine starts each game
 again from a link named after its exe, in a temporary folder and in no app. With
 **Settings › Game Mode for CrossOver's games** on, MacGameFix keeps a small app
-that says it is a game for each CrossOver it was checked with (26.1, 26.3,
-Preview 20261006 and Preview 20261015, read in their sources), holding a copy of
+that says it is a game for each enabled CrossOver release (26.1, 26.3,
+Preview 20261006, Preview 20261015 and Preview 20261111 [27.0.0.41303]), holding a copy of
 that CrossOver's Wine loader, and points each game's link at it. CrossOver
 itself is not changed, and turning the switch off takes it all away. NotProton
 runners are left to NotProton.

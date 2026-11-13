@@ -268,7 +268,7 @@ Below the rows:
 **"Game Mode"** (2127-2143)
 - Toggle **"Game Mode for CrossOver's games"** (default off).
   - Tooltip: "macOS turns Game Mode on for a game in full screen whose app says it is a game. A game in CrossOver runs from a copy of Wine that does not say so; with this on, it runs from one that does, kept in MacGameFix's folder. CrossOver itself is not changed, and turning this off takes it all away."
-- When on, a coverage line follows (GameMode.swift:266-277): "For <CrossOver name> (Intel and FEX), …." or "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006 or 20261015."
+- When on, a coverage line follows (GameMode.swift:266-277): "For <CrossOver name> (Intel and FEX), …." or "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006, 20261015 or 20261111 (27.0.0.41303)."
   - The line only fills in after the toggle is flipped, or after a CrossOver scan with Game Mode on (195-199, 814-819).
 - Footer: "Play in full screen: the green button, or Control-Command-F. Game Mode also doubles what a wireless controller's Bluetooth link carries, which a DualSense's haptics need."
 

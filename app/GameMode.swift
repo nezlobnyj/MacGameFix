@@ -20,9 +20,9 @@
 import Foundation
 
 enum GameMode {
-    /// The CrossOver releases whose ntdll names and reuses the link as above, read in
-    /// their sources: 26.1 and 26.3 (Wine 11.0), Preview 20261006 and 20261015 (Wine 11.17).
-    static let checked = ["26.1.0.", "26.3.0.", "27.0.0.41069", "27.0.0.41073"]
+    /// The CrossOver releases enabled for the loader-link mechanism above:
+    /// 26.1 and 26.3, Preview 20261006, 20261015 and 20261111 (build 41303).
+    static let checked = ["26.1.0.", "26.3.0.", "27.0.0.41069", "27.0.0.41073", "27.0.0.41303"]
 
     /// One loader a CrossOver app starts games with: its Intel side, and on a
     /// CrossOver with FEX the arm64 one, kept in a wine.app (CW HACK 27336).
@@ -273,7 +273,7 @@ enum GameMode {
             sides[loader.target.name, default: []].append(loader.arch == "arm64" ? "FEX" : "Intel")
         }
         guard !order.isEmpty else {
-            return "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006 or 20261015."
+            return "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006, 20261015 or 20261111 (27.0.0.41303)."
         }
         return "For " + order.map { "\($0) (\(sides[$0]!.joined(separator: " and ")))" }.joined(separator: ", ") + "."
     }
