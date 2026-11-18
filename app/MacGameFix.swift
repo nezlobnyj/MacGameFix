@@ -1691,6 +1691,7 @@ struct GamePrefixCell: View {
 /// updates they share.
 struct EngineView: View {
     @ObservedObject var model: Model
+    @State private var choosingFanGames = false
     @State private var excludingGameModeGames = false
 
     var body: some View {
@@ -1751,42 +1752,42 @@ struct EngineView: View {
             }
 
             Section {
-                Toggle("Run the fans at full speed for the games that ask", isOn: Binding(
-                    get: { model.fansState != .absent }, set: { model.setFans($0) }))
-                    .disabled(model.busy)
-                    .help("Installs a small helper that turns both fans to their maximum when a game that asks for it "
-                          + "starts, and hands them back to macOS when it closes. A game asks with MGF_FANS=max in its "
-                          + "Steam launch options. macOS asks for your password, because only an administrator can set "
-                          + "the fans. It can only raise them.")
+                LabeledContent("Enable game fan control") {
+                    HStack(spacing: 12) {
+                        Button("Select Games…") { choosingFanGames = true }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy || model.fansState == .absent)
+                            .help("Only selected game executables override macOS fan control. Choices are saved for future launches.")
+                        Toggle("Enable game fan control", isOn: Binding(
+                            get: { model.fansState != .absent }, set: { model.setFans($0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .disabled(model.busy)
+                    }
+                }
+                .help("Installs a helper that ramps the fans to maximum over 10 seconds while an opted-in game "
+                      + "executable runs, then restores macOS automatic control. Select Games works with CrossOver "
+                      + "and identified NotProton executables; MGF_FANS=max also works with NotProton. "
+                      + "macOS asks for administrator authorization to install the helper.")
                 if model.fansState == .outdated {
                     LabeledContent("This MacGameFix carries a newer helper") {
                         Button("Update…") { model.setFans(true) }.disabled(model.busy)
                     }
                     .foregroundStyle(.orange)
                 }
-                if model.fansState != .absent {
-                    LabeledContent("Fans at full speed, for a game") {
-                        Text(verbatim: "MGF_FANS=max").font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    }
-                    .help("Add it to the game's launch options in Steam, before %command%.")
-                }
-                LabeledContent("8 processors, for a game") {
-                    Text(verbatim: "NOTPROTON_ENV_WINENCPU=8").font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                }
-                .help("The game sees 8 processors instead of all of them, so its engine starts fewer worker threads "
-                      + "and the Mac runs cooler. Add it to the game's launch options in Steam, before %command%. "
-                      + "It needs no helper.")
                 if model.fansState != .absent && !model.fansLine.isEmpty {
-                    Text(model.fansLine).font(.caption).foregroundStyle(.secondary)
+                    Text("Last helper report: " + Fans.reportSummary(model.fansLine))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help("Last logged event, not a live heartbeat.\n" + model.fansLine)
                 }
                 if !model.fansError.isEmpty {
                     Text(model.fansError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
                 ImprovementHeader(symbol: "fan", title: "Fans",
-                                  summary: "macOS raises the fans about a minute late; by then it has cut the processor to less than half its speed. With the fans already turning, it does not.")
+                                  summary: "Ramps the fans to 100% over 10 seconds for selected games once run, restores macOS automatic control on quit.")
             } footer: {
-                Text("Write them in a game's launch options in Steam, before %command%, for example MGF_FANS=max NOTPROTON_ENV_WINENCPU=8 %command%. For the games NotProton runs. Apple silicon only.")
+                Text("Only selected games override automatic fan control. With no games selected, macOS controls the fans unless a NotProton launch explicitly uses MGF_FANS=max. Selections are saved for future launches.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -1841,6 +1842,12 @@ struct EngineView: View {
         }
         .task {
             while !Task.isCancelled {
+                model.fansLine = Fans.lastLine()
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
                 let status = await Task.detached(priority: .utility) { GameMode.readPolicyStatus() }.value
                 guard !Task.isCancelled else { break }
                 model.gameModeStatus = status
@@ -1849,6 +1856,9 @@ struct EngineView: View {
         }
         .sheet(isPresented: $excludingGameModeGames) {
             GameModeExclusionsSheet(games: model.libraryEntries)
+        }
+        .sheet(isPresented: $choosingFanGames) {
+            FansGamesSheet(games: model.libraryEntries, helperReady: model.fansState == .installed)
         }
     }
 }

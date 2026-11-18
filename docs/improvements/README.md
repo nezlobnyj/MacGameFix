@@ -34,3 +34,9 @@ Leave a field out when it is not known; do not guess it.
 
 The site reads this file from `main`, as it reads `fixes.json` and
 `vibration.json`.
+
+## Fan helper
+
+[Game fan ramping](fans.md) documents executable-based selection, the ten-second
+ramp to maximum, and existing NotProton opt-in compatibility. The broader
+[adaptive fan design](../designs/adaptive-game-fans.txt) is deferred.

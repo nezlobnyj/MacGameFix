@@ -302,15 +302,16 @@ Below the rows:
 - Footer: "Play in full screen: the green button, or Control-Command-F. Game Mode also doubles what a wireless controller's Bluetooth link carries, which a DualSense's haptics need."
 
 **"Fans"** (Improvements tab, after Game Mode)
-- Header: fan symbol, "Fans", "macOS raises the fans about a minute late; by then it has cut the processor to less than half its speed. With the fans already turning, it does not.", and "On" or "Off".
-- Toggle **"Run the fans at full speed for the games that ask"** (default off). On installs the helper and off removes it; either way macOS shows its own password prompt, and cancelling it changes nothing. Disabled while the app is busy.
-  - Tooltip: "Installs a small helper that turns both fans to their maximum when a game that asks for it starts, and hands them back to macOS when it closes. A game asks with MGF_FANS=max in its Steam launch options. macOS asks for your password, because only an administrator can set the fans. It can only raise them."
-- **"This MacGameFix carries a newer helper"** with **"Update…"**, in orange, when the installed helper's version is older than the one in the app (the helper answers `--version`; another build of the same version is left alone).
-- With the helper in place: **"Fans at full speed, for a game"** with `MGF_FANS=max` in a monospaced, selectable font. Tooltip: "Add it to the game's launch options in Steam, before %command%."
-- Always: **"8 processors, for a game"** with `NOTPROTON_ENV_WINENCPU=8`, the same way. Tooltip: "The game sees 8 processors instead of all of them, so its engine starts fewer worker threads and the Mac runs cooler. Add it to the game's launch options in Steam, before %command%. It needs no helper."
-- With the helper in place, its last log line when there is one.
-- An error from installing or removing, in red.
-- Footer: "Write them in a game's launch options in Steam, before %command%, for example MGF_FANS=max NOTPROTON_ENV_WINENCPU=8 %command%. For the games NotProton runs. Apple silicon only."
+- Header: fan symbol, "Fans", and "Ramps the fans to 100% over 10 seconds for selected games, then restores macOS automatic control." No redundant On/Off summary.
+- **"Enable game fan control"** row: **"Select Games…"** sits immediately beside the global switch. The button is disabled when fan control is off or the app is busy; the switch is disabled while busy.
+  - The existing switch installs/removes the helper, using macOS's administrator prompt. Selecting games does not itself install the helper.
+  - Native sheet titled **"Select Games for Fan Override"**: searchable executable checkboxes, **"Add Executable…"**, **"Cancel"**, **"Save"**, and persistent selections. An empty selection leaves native automatic control, except separate NotProton opt-ins.
+- **"This MacGameFix carries a newer helper"** and **"Update…"** appear only for an outdated helper.
+- **"Last helper report:"** presents the last log event in readable language. Tooltip includes its original timestamp/message and explains that it is not a live heartbeat. The visible tab refreshes the log tail every two seconds.
+- Installation/removal errors appear in red.
+- Footer: "Only selected games override automatic fan control. With no games selected, macOS controls the fans unless a NotProton launch explicitly uses MGF_FANS=max. Selections are saved for future launches."
+- Removed the standalone `MGF_FANS=max` and processor-count rows; NotProton tuning remains documented in README.
+- Improvement headers throughout this tab omit the redundant **"On"**, **"Off"**, and **"On in X of Y"** counts. Per-install switches and actions remain.
 
 **"Shaders"** (Improvements tab, after Fans)
 - Header: stacked-squares symbol, "Shaders", "A game compiles each shader the first time it draws with it, and should not have to do it twice.", and "On" or "Off".

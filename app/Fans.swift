@@ -9,9 +9,10 @@
 //
 // The fans are the SMC's, and writing to it needs root. fans/mgf-fans.c is the
 // helper: a LaunchDaemon, installed and removed here through macOS's own password
-// prompt. It forces the fans while a game that asked is running and hands them back
-// to macOS when none is. A game asks with MGF_FANS=max in its NotProton launch options;
-// a row for it goes into NotProton's panel in Steam, where a game's other options are.
+// prompt. It ramps to maximum over ten seconds while an actual opted-in game
+// executable runs, then returns control to macOS. NotProton retains MGF_FANS=max;
+// CrossOver games opt in by exact executable path in fan-games.conf. Select Games
+// edits that same persistent selection; see docs/improvements/fans.md.
 //
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -30,6 +31,51 @@ enum Fans {
     static var bundled: URL? { Bundle.main.resourceURL?.appendingPathComponent("fans/" + label) }
     /// NotProton's panel row, in its plugins folder.
     static var notProtonRow: URL { Engine.notproton.appendingPathComponent("plugins/mgf-fans.conf") }
+
+    /// Persistent exact executable opt-ins, shared with the privileged helper.
+    static var selectionFile: URL { Paths.support.appendingPathComponent("fan-games.conf") }
+
+    struct SelectionFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static func selectionText() throws -> String {
+        guard FileManager.default.fileExists(atPath: selectionFile.path) else { return "" }
+        let attributes = try FileManager.default.attributesOfItem(atPath: selectionFile.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              ((attributes[.size] as? NSNumber)?.intValue ?? 65537) <= 65536 else {
+            throw SelectionFailure(message: "The fan selection file must be a regular file no larger than 64 KB.")
+        }
+        return try String(contentsOf: selectionFile, encoding: .utf8)
+    }
+
+    static func executablePaths(in text: String) -> Set<String> {
+        Set(text.components(separatedBy: .newlines).compactMap { line in
+            guard line.hasPrefix("/"), line.lowercased().hasSuffix(".exe") else { return nil }
+            return URL(fileURLWithPath: line).resolvingSymlinksInPath().standardizedFileURL.path
+        })
+    }
+
+    static func saveSelection(_ paths: Set<String>, replacing original: String) throws {
+        guard try selectionText() == original else {
+            throw SelectionFailure(message: "The selection file changed outside this dialog. Reopen Select Games to load the latest choices.")
+        }
+        guard paths.count <= 128, paths.allSatisfy({ path in
+            path.hasPrefix("/") && path.lowercased().hasSuffix(".exe")
+                && !path.contains("\n") && !path.contains("\r") && path.utf8.count < 1024
+        }) else {
+            throw SelectionFailure(message: "Choose up to 128 Windows game executables with valid absolute paths.")
+        }
+        let text = "# MacGameFix fan selection: exact executable paths, one per line.\n"
+            + "# Selected games ramp to 100%; removing a path restores native control for that game.\n"
+            + paths.sorted().joined(separator: "\n") + "\n"
+        guard text.utf8.count <= 65536 else {
+            throw SelectionFailure(message: "The selected executable paths exceed the 64 KB limit.")
+        }
+        try FileManager.default.createDirectory(at: selectionFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: selectionFile, atomically: true, encoding: .utf8)
+    }
 
     enum State: String { case absent, outdated, installed }
 
@@ -106,7 +152,7 @@ enum Fans {
         let row = """
         [MGF_FANS]
         label = Fans at full speed
-        description = Runs the Mac's fans at their maximum while this game runs, before the Mac gets hot enough for macOS to cut the processor's speed (MacGameFix)
+        description = Ramps the Mac's fans to maximum over 10 seconds while the game executable runs, then restores automatic control (MacGameFix)
         section = dev
         on = max
         requires = /Library/PrivilegedHelperTools/\(label)
@@ -118,10 +164,35 @@ enum Fans {
         }
     }
 
-    /// What the helper last said: "a game asks: full speed on", "no game asks: automatic".
+    /// Read only the log tail, including when the visible Improvements tab polls.
     static func lastLine() -> String {
-        guard let text = try? String(contentsOf: log, encoding: .utf8),
-              let line = text.split(separator: "\n").last else { return "" }
-        return String(line)
+        guard let file = try? FileHandle(forReadingFrom: log) else { return "" }
+        defer { try? file.close() }
+        guard let length = try? file.seekToEnd() else { return "" }
+        do {
+            try file.seek(toOffset: length > 16384 ? length - 16384 : 0)
+            let data = try file.read(upToCount: 16384) ?? Data()
+            return String(decoding: data, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
+        } catch { return "" }
+    }
+
+    /// Describe a historical event, without claiming it is the current hardware state.
+    static func reportSummary(_ line: String) -> String {
+        let message = line.split(separator: " ", maxSplits: 2).last.map(String.init) ?? line
+        if message.contains("no requested game executable remains: automatic on")
+            || message.contains("no game asks: automatic") {
+            return "Automatic control restored; no opted-in game was running."
+        }
+        if message.contains("ramping to full speed") { return "Ramping to 100% for a selected game." }
+        if message.contains("holding full speed") || message.contains("a game asks: full speed on") {
+            return "Holding 100% for an opted-in game."
+        }
+        if message.localizedCaseInsensitiveContains("failed") || message.localizedCaseInsensitiveContains("refused")
+            || message.contains("invalid") || message.contains("cannot") || message.contains("could not") {
+            return "A fan-control problem was reported. Hover for details."
+        }
+        if message.hasPrefix("started;") { return "Helper started." }
+        if message == "stopped" { return "Helper stopped." }
+        return "A helper event was recorded. Hover for details."
     }
 }

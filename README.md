@@ -256,8 +256,9 @@ logs it once a second
 (`log show --predicate 'process == "kernel" AND eventMessage CONTAINS "Thermal Budget"'`).
 
 With **Improvements › Fans** on, MacGameFix installs a small helper that turns
-both fans to their maximum when a game that asks for it starts, and hands them
-back to macOS when it closes. Measured on 2026-11-14 with Forza Horizon 6 on a MacBook
+each fan to its maximum over ten seconds when an opted-in game executable starts,
+and hands control back to macOS when no such executable remains. The measurements
+below predate this gradual ramp. Measured on 2026-11-14 with Forza Horizon 6 on a MacBook
 Pro M4 Max, under NotProton:
 
 | | Fans as macOS runs them | Fans at full speed from launch |
@@ -274,9 +275,10 @@ run each, standing still. The fans are loud at their maximum.
 
 The helper is a LaunchDaemon, `/Library/PrivilegedHelperTools/io.github.macgamefix.fans`,
 because only root can set the fans; macOS asks for your password when the switch
-installs or removes it. It can only raise the fans, and puts them back to
-automatic when no such game is running, when it is stopped, and when it is
-removed. Apple silicon only.
+installs or removes it. The ramp requests no less than the measured fan speed,
+and puts them back to automatic when no selected game executable remains,
+on normal helper shutdown, and when removed. A killed helper recovers recorded
+manual control when launchd restarts it. Apple silicon only.
 
 A game asks for the fans with `MGF_FANS=max` in its launch options in Steam,
 before `%command%`; this is for the games NotProton runs. The fans start within
@@ -284,13 +286,21 @@ a few seconds of the game's launch. MacGameFix also puts a row, **Fans at full
 speed**, into NotProton's plugins folder; it shows only in a NotProton whose
 panel lists such rows, and the variable works without it.
 
+CrossOver games can opt in persistently through exact executable paths in
+`~/Library/Application Support/MacGameFix/fan-games.conf`, one path per line.
+The helper checks actual mapped Windows executables; a leftover launcher shell
+alone does not keep the fans on. See [game fan ramping](docs/improvements/fans.md)
+for configuration, process matching, and deployment details. **Select Games…**
+in the Fans section edits these persistent selections through a native dialog.
+No fan percentage or temperature-based settings are added.
+
 The fans raise what the Mac can shed; they do not lower what a game draws. A
 game that drew about 96 W uncapped was cut all the same after 2 min 40 s. With
 it, cap the frame rate (`D3DM_MAX_FPS=60`), turn the game's upscaler to a
 performance mode, and show the game 8 processors (`NOTPROTON_ENV_WINENCPU=8`,
 which needs no helper). In one line:
 `MGF_FANS=max NOTPROTON_ENV_WINENCPU=8 D3DM_MAX_FPS=60 %command%`.
-**Improvements › Fans** shows the two variables to copy.
+These variables are entered in each game’s NotProton launch options; they are separate from the Select Games dialog.
 
 ## Each game's compiled shaders, kept whole
 
