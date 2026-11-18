@@ -451,10 +451,14 @@ enum LocalGames {
         for byte in executable.resolvingSymlinksInPath().standardizedFileURL.path.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
         }
-        return "9" + String(format: "%018llu", hash % 1_000_000_000_000_000_000)
+        let id = "9" + String(format: "%018llu", hash % 1_000_000_000_000_000_000)
+        // Steam shortcuts also use 64-bit IDs; reserve their low-word marker.
+        return SteamShortcuts.isGameID(id) ? String(UInt64(id)! + 1) : id
     }
 
-    static func isLocalID(_ id: String) -> Bool { id.count == 19 && id.hasPrefix("9") }
+    static func isLocalID(_ id: String) -> Bool {
+        id.count == 19 && id.hasPrefix("9") && !SteamShortcuts.isGameID(id)
+    }
     static func identityLabel(_ id: String) -> String {
         isLocalID(id) ? "Local profile \(id)" : SteamGames.label(id)
     }
