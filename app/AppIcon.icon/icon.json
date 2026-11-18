@@ -1,27 +1,58 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.18756,0.18444,0.18436,1.00000",
-      "display-p3:0.09344,0.09033,0.09025,1.00000"
-    ],
-    "orientation" : {
-      "start" : {
-        "x" : 0.5,
-        "y" : 0
-      },
-      "stop" : {
-        "x" : 0.5,
-        "y" : 0.7
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "display-p3:0.52686,0.35669,0.80078,1.00000",
+          "display-p3:0.25952,0.13806,0.43335,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.5,
+            "y" : 1
+          },
+          "stop" : {
+            "x" : 0.5,
+            "y" : 0
+          }
+        }
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "display-p3:0.25952,0.13806,0.43335,1.00000",
+          "display-p3:0.13989,0.06162,0.24084,1.00000"
+        ]
       }
     }
-  },
+  ],
   "groups" : [
     {
       "layers" : [
         {
-          "glass" : false,
-          "image-name" : "Image.png",
-          "name" : "Image"
+          "blend-mode" : "normal",
+          "fill" : "none",
+          "glass-specializations" : [
+            {
+              "value" : false
+            },
+            {
+              "appearance" : "tinted",
+              "value" : true
+            }
+          ],
+          "hidden" : false,
+          "image-name" : "Purple Raccoon Gamer Mascot-1.png",
+          "name" : "Raccoon Game Fixer",
+          "position" : {
+            "scale" : 0.8,
+            "translation-in-points" : [
+              5.600000000000136,
+              -6.7999999999999545
+            ]
+          }
         }
       ],
       "shadow" : {
@@ -29,8 +60,8 @@
         "opacity" : 0.5
       },
       "translucency" : {
-        "enabled" : true,
-        "value" : 0.5
+        "enabled" : false,
+        "value" : 0
       }
     }
   ],
