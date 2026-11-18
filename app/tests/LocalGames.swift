@@ -225,6 +225,23 @@ import Foundation
         precondition(steamOnly.count == 1 && steamOnly[0].profile.isSteam)
         let twoCopies = GameLibrary.assemble(steam: [steamGame, ProbeGame(appid: "4242", name: "Second Copy", folder: root.appendingPathComponent("Second Installation"))], shortcuts: [patchShortcut], hits: patchDiscovery.hits)
         precondition(twoCopies.count == 2 && GameLibrary.profiles(twoCopies).count == 1, "Steam installations remain separate while controller presets retain their Steam ID")
+        let reportGames = ProbeGames.from(unsupported + merged)
+        precondition(reportGames.count == 2, "Report must include local and Steam games from the shared library")
+        let localReport = reportGames.first { !$0.isSteam }!
+        let steamReport = reportGames.first { $0.isSteam }!
+        precondition(localReport.appid == named[0].appid && localReport.executable == named[0].executable)
+        precondition(steamReport.appid == "4242", "Steam report identities must survive shortcut deduplication")
+        precondition(localReport.prefixes.first?.path.path == named[0].bottle?.path)
+        let largeHelper = localReport.folder.appendingPathComponent("LargerHelper.exe")
+        try Data(repeating: 0, count: 4096).write(to: largeHelper)
+        let localFindings = Probe.look(localReport)
+        precondition(localFindings.exe == localReport.executable?.lastPathComponent,
+                     "Report must inspect the shortcut target instead of guessing the largest executable")
+        let reportText = Probe.report(localReport, symptom: nil, findings: localFindings, fix: nil, engines: [], padLines: [])
+        precondition(reportText.contains("Local profile " + localReport.appid))
+        precondition(!reportText.contains("Steam app " + localReport.appid), "local reports must not invent a Steam identity")
+        precondition(reportText.contains("With spaces"), "local reports must retain the originating bottle")
+        print("Shared Report library, exact executable selection, local identity and bottle provenance tests passed.")
         try fm.removeItem(at: shipping)
         precondition(definition.root(for: alternative) == nil, "an alternate executable alone must not satisfy the primary layout")
         print("Programs preference, shortcut patch matching, originating prefix, shared library and Steam deduplication tests passed.")

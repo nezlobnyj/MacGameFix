@@ -422,7 +422,7 @@ enum SteamStore {
 }
 
 /// A Steam app, a non-store game added to Steam, or a CrossOver shortcut.
-struct InstalledGame: Hashable, Identifiable {
+struct InstalledGame: Hashable, Identifiable, Sendable {
     let appid: String
     var name: String
     /// Steam's shortcut game ID is retained for profiles written by Wine.
@@ -479,7 +479,7 @@ enum SteamGames {
 
     /// Both tabs and the agent use the same Steam/shortcut identity merge.
     static func installed(extra: [URL] = LocalGames.folders) -> [InstalledGame] {
-        GameLibrary.profiles(GameLibrary.assemble(steam: ProbeGames.all(extra: extra),
+        GameLibrary.profiles(GameLibrary.assemble(steam: ProbeGames.steam(extra: extra),
                                                  shortcuts: CrossOverShortcuts.installed(), hits: []))
     }
 

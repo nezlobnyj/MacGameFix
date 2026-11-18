@@ -302,8 +302,8 @@ struct Game: Decodable, Identifiable, Hashable {
 /// Where a title's registry keys can go: a Steam Play prefix or a CrossOver
 /// bottle. Both are a directory holding drive_c, which is what the installer
 /// takes as MGVF_BOTTLE.
-struct Prefix: Hashable, Identifiable {
-    enum Kind: Hashable { case steamPlay, bottle }
+struct Prefix: Hashable, Identifiable, Sendable {
+    enum Kind: Hashable, Sendable { case steamPlay, bottle }
     let kind: Kind
     let path: URL
     var id: String { path.path }
@@ -999,7 +999,7 @@ enum GameLibrary {
         let shortcuts = CrossOverShortcuts.installed()
         let patches = Libraries.find(catalog, extra: extra, shortcuts: shortcuts)
         return Snapshot(libraries: patches.libraries, hits: patches.hits,
-                        entries: assemble(steam: ProbeGames.all(extra: extra), shortcuts: shortcuts, hits: patches.hits), shortcuts: shortcuts)
+                        entries: assemble(steam: ProbeGames.steam(extra: extra), shortcuts: shortcuts, hits: patches.hits), shortcuts: shortcuts)
     }
 
     static func assemble(steam: [ProbeGame], shortcuts: [InstalledGame], hits: [Hit]) -> [LibraryEntry] {

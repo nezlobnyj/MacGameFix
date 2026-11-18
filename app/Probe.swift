@@ -7,20 +7,45 @@ import CryptoKit
 
 // MARK: - The games on this Mac
 
-/// A Steam game's folder, by its appmanifest.
+/// A discovered game with an optional exact shortcut target and originating prefix.
 struct ProbeGame: Identifiable, Hashable, Sendable {
     let appid: String
     let name: String
     let folder: URL
     /// The prefixes and bottles it can run in, in words.
     var places: [String] = []
+    var executable: URL? = nil
+    var iconURL: URL? = nil
+    var prefixes: [Prefix] = []
+    var profile: InstalledGame { InstalledGame(appid: appid, name: name, executable: executable, iconURL: iconURL) }
+    var isSteam: Bool { !appid.isEmpty && !LocalGames.isLocalID(appid) }
     /// The same app can sit in two libraries, a Steam Play one and a bottle's.
     var id: String { appid + "|" + folder.path }
 }
 
 enum ProbeGames {
+    /// Report consumes the same installed library as Games and Game Feel.
+    static func all(extra: [URL] = LocalGames.folders) -> [ProbeGame] {
+        let snapshot = GameLibrary.scan(catalog: Catalog.games(in: Catalog.active().dir), extra: extra)
+        return from(snapshot.entries)
+    }
+
+    static func from(_ entries: [LibraryEntry]) -> [ProbeGame] {
+        entries.map { entry in
+            var prefixes = Libraries.prefixes(for: entry.folder)
+            if let bottle = entry.profile.bottle,
+               !prefixes.contains(where: { $0.path.resolvingSymlinksInPath().path == bottle.resolvingSymlinksInPath().path }) {
+                prefixes.append(Prefix(kind: .bottle, path: bottle))
+            }
+            return ProbeGame(appid: entry.profile.appid, name: entry.profile.name, folder: entry.folder,
+                             places: prefixes.map(\.label), executable: entry.profile.executable,
+                             iconURL: entry.profile.iconURL,
+                             prefixes: entry.profile.bottle.map { [Prefix(kind: .bottle, path: $0)] } ?? [])
+        }
+    }
+
     /// Every app in the Steam libraries whose folder is on disk, by name.
-    static func all(extra: [URL] = []) -> [ProbeGame] {
+    static func steam(extra: [URL] = []) -> [ProbeGame] {
         let fm = FileManager.default
         var found: [ProbeGame] = []
         var seen = Set<String>()
@@ -234,7 +259,13 @@ enum Probe {
         // The main executable: an Unreal shipping build if there is one, else the largest
         // that is not a crash reporter, an installer or an anti-cheat service.
         let candidates = exes.filter { e in !notMain.contains { e.rel.lowercased().contains($0) } }
-        let main = candidates.first { $0.rel.lowercased().hasSuffix("-shipping.exe") }
+        let declared: (rel: String, size: Int64)? = game.executable.flatMap { executable in
+            let path = executable.resolvingSymlinksInPath().standardizedFileURL.path
+            let declaredRoot = game.folder.resolvingSymlinksInPath().standardizedFileURL.path
+            guard path.hasPrefix(declaredRoot + "/"), fm.fileExists(atPath: path) else { return nil }
+            return (String(path.dropFirst(declaredRoot.count + 1)), Int64((try? executable.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0))
+        }
+        let main = declared ?? candidates.first { $0.rel.lowercased().hasSuffix("-shipping.exe") }
             ?? candidates.max { $0.size < $1.size } ?? exes.max { $0.size < $1.size }
         if let main {
             f.exe = main.rel
@@ -373,7 +404,7 @@ enum Probe {
     static func ownLog(_ game: ProbeGame, findings: ProbeFindings, lines: Int = 300) -> (name: String, text: String)? {
         let fm = FileManager.default
         var places: [URL] = []
-        let users = Libraries.prefixes(for: game.folder).flatMap { prefix -> [URL] in
+        let users = Probe.places(for: game.folder, given: game.prefixes).named.flatMap { prefix -> [URL] in
             let base = prefix.path.appendingPathComponent("drive_c/users")
             return ((try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
         }
@@ -432,10 +463,10 @@ enum Probe {
         out += "- MacGameFix \(Catalog.appVersion); macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
             + "\(shell(["/usr/sbin/sysctl", "-n", "hw.model"]))\n"
         // A folder the user added holds no appmanifest, and so no app id.
-        out += "- Game: \(game.name)" + (game.appid.isEmpty ? "" : ", Steam app \(game.appid)") + "\n"
+        out += "- Game: \(game.name)" + (game.appid.isEmpty ? "" : ", " + LocalGames.identityLabel(game.appid)) + "\n"
         if let symptom { out += "- What goes wrong: \(symptom)\n" }
         out += "- Folder: \(game.folder.path)\n"
-        let found = places(for: game.folder, given: given)
+        let found = places(for: game.folder, given: given + game.prefixes)
         var prefixes: [String] = []
         for p in found.named {
             let words = (p.kind == .bottle ? "the CrossOver bottle \"\(p.path.lastPathComponent)\"" : "a Steam Play prefix")

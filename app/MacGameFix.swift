@@ -102,7 +102,7 @@ final class Model: ObservableObject {
     @Published var pad = PadStore.load()
     @Published var padGames: [InstalledGame] = []
     @Published var localProfileNotes: [String: String] = [:]
-    /// Every Steam game's folder, for the Report tab, and the fix the catalog has
+    /// The shared installed library for Report, and the fix the catalog has
     /// for each one that has one, by ProbeGame.id.
     @Published var probeGames: [ProbeGame] = []
     @Published var probeFixes: [String: String] = [:]
@@ -568,6 +568,7 @@ final class Model: ObservableObject {
             libraries = snapshot.libraries
             hits = snapshot.hits
             libraryEntries = snapshot.entries
+            updateProbeGames(snapshot.entries)
             let gameMode = settings.gameMode
             await Task.detached {
                 PadExes.keep(libraries: snapshot.libraries, shortcuts: snapshot.shortcuts)
@@ -1105,22 +1106,14 @@ extension Model {
 
     // MARK: The Report tab
 
-    /// Every Steam game's folder, looked for again, with the fix the catalog has for it.
-    func scanProbe() {
-        let extra = LocalGames.folders
-        Task {
-            let (games, fixes) = await Task.detached { () -> ([ProbeGame], [String: String]) in
-                let games = ProbeGames.all(extra: extra)
-                let catalog = Catalog.games(in: Catalog.active().dir)
-                var fixes: [String: String] = [:]
-                for game in games {
-                    if let fix = catalog.first(where: { $0.isRooted(at: game.folder) }) { fixes[game.id] = fix.name }
-                }
-                return (games, fixes)
-            }.value
-            probeGames = games
-            probeFixes = fixes
-        }
+    func scanProbe() { scan() }
+
+    private func updateProbeGames(_ entries: [LibraryEntry]) {
+        probeGames = ProbeGames.from(entries)
+        let patches = Dictionary(hits.map { ($0.id, $0.game.name) }, uniquingKeysWith: { a, _ in a })
+        probeFixes = Dictionary(zip(entries, probeGames).compactMap { entry, game in
+            entry.hitID.flatMap { patches[$0] }.map { (game.id, $0) }
+        }, uniquingKeysWith: { a, _ in a })
     }
 
     /// A game's report, saved where the user chooses, and the issue form for a game
@@ -1888,7 +1881,7 @@ struct ImprovementSection: View {
     }
 }
 
-/// Report: every Steam game on this Mac. For one that does not work, what MacGameFix
+/// Report: Steam and local games in the shared library. For one that does not work, what MacGameFix
 /// finds in it, the steps before a report, and the report an issue starts from.
 struct ReportView: View {
     @ObservedObject var model: Model
@@ -1924,11 +1917,7 @@ struct ReportView: View {
                 }
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
-                        HStack(spacing: 10) {
-                            PadCover(appid: game.appid, height: 42)
-                            Text(game.name)
-                        }
-                        .padding(.vertical, 2)
+                        GameNameCell(game: game.profile).padding(.vertical, 2)
                     }
                     TableColumn("Runs in") { game in
                         Text(game.places.isEmpty ? "—" : game.places.joined(separator: ", ")).foregroundStyle(.secondary)
@@ -1941,7 +1930,7 @@ struct ReportView: View {
                     if let id, let game = model.probeGames.first(where: { $0.id == id }) { reporting = game }
                 }
                 HStack {
-                    Text(model.probeGames.isEmpty ? "No Steam game found."
+                    Text(model.probeGames.isEmpty ? "No games found. Check Steam libraries and CrossOver’s Programs folder."
                          : filtered.isEmpty ? "No game matches." : "\(filtered.count) game(s)")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -1987,7 +1976,7 @@ struct ReportSheet: View {
                         PadCover(appid: game.appid, height: 96)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(game.name).font(.title3)
-                            Text("Steam app \(game.appid). "
+                            Text((game.isSteam ? "Steam app \(game.appid). " : "Local game. ")
                                  + (game.places.isEmpty ? "No prefix or bottle found beside its library."
                                     : "Runs in: " + game.places.joined(separator: ", ") + "."))
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -2026,7 +2015,7 @@ struct ReportSheet: View {
                         if model.padAvailable {
                             Toggle("Diagnose this game", isOn: Binding(
                                 get: { model.pad.games[game.appid]?.diagnose == true },
-                                set: { model.setPadDiagnose(InstalledGame(appid: game.appid, name: game.name), $0) }))
+                                set: { model.setPadDiagnose(game.profile, $0) }))
                                 .help("The Wine modules log what this game writes to the pad, from its next start. "
                                       + "Turn it off again afterwards.")
                         } else {

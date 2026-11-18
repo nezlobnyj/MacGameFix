@@ -1,5 +1,14 @@
 <!-- Working reference for writing the user guide, read at the fix-works-report branch, based on 2a83427 (MacGameFix 1.5.6): the app's source with that branch's own edits. Strings are quoted from the code; file:line refer to app/. The line references of what was here before were carried to this state through each file's diff and spot-checked, and the new ones read at it. Regenerate it when the UI changes; it is not the guide itself. -->
 
+## Library presentation and local reports
+
+Games has one search/filter/scan toolbar, regular-weight game names with the
+same artwork cell as Game Feel and Report, and a Local/Steam Source column.
+The redundant heading, installed/patch counts, local-path footer and global
+bottom status row are removed. Report uses the shared library, including local
+shortcut games. It preserves each shortcut's exact executable and originating
+bottle and labels local report identities without calling them Steam apps.
+
 ## Games library update (2026-11-13)
 
 Games and Game Feel share the discovered installed library. Steam manifests,
