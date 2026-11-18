@@ -94,6 +94,13 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastLook: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Launch Services can override the pre-run policy during startup.
+        // Reassert it after launch so the background agent never owns a Dock icon.
+        NSApp.setActivationPolicy(.accessory)
+        DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
+                                                            queue: .main) { _ in
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
         Notifier.start()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -268,11 +275,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Quitting from the menu bar quits the app: the window, its own process of
     /// this bundle, is asked to quit too (one that is installing finishes first).
     @objc private func quit() {
-        let me = ProcessInfo.processInfo.processIdentifier
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-        where app.processIdentifier != me {
-            app.terminate()
-        }
+        AppLifetime.quitPeers()
         NSApp.terminate(nil)
     }
 

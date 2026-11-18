@@ -3032,26 +3032,58 @@ struct SettingsView: View {
     }
 }
 
-/// The window's process ends with its window: the agent, when it is on, is a
-/// process of its own in the menu bar, and a window process left without a
-/// window only sat in the Dock. One that is installing or removing a fix
-/// finishes that first.
+/// Closing the last window leaves the menu agent alive; explicit Quit
+/// coordinates both processes, including agents not registered with Launch Services.
+@MainActor
+enum AppLifetime {
+    static let quitNotification = Notification.Name("io.github.macgamefix.quit-all")
+    static var quitting = false
+    static func quitPeers() {
+        guard !quitting else { return }
+        quitting = true
+        DistributedNotificationCenter.default().postNotificationName(quitNotification, object: nil,
+                                                                      userInfo: nil, deliverImmediately: true)
+    }
+}
+
 @MainActor
 final class WindowApp: NSObject, NSApplicationDelegate {
     static var busy = false {
         didSet {
             if !busy && quitWaiting {
                 quitWaiting = false
+                if quitAllWhenDone { AppLifetime.quitPeers() }
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
     }
     private static var quitWaiting = false
+    private static var closingLastWindow = false
+    private static var quitAllWhenDone = false
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
+                                                            queue: .main) { _ in
+            MainActor.assumeIsolated {
+                AppLifetime.quitting = true
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        Self.closingLastWindow = true
+        return true
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard Self.busy else { return .terminateNow }
+        let windowClose = Self.closingLastWindow
+        Self.closingLastWindow = false
+        guard Self.busy else {
+            if !windowClose { AppLifetime.quitPeers() }
+            return .terminateNow
+        }
+        Self.quitAllWhenDone = Self.quitAllWhenDone || !windowClose
         Self.quitWaiting = true
         return .terminateLater
     }
