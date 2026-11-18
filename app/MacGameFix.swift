@@ -1726,8 +1726,7 @@ struct EngineView: View {
                 }
             } header: {
                 ImprovementHeader(symbol: "speedometer", title: "Game Mode",
-                                  summary: "macOS gives a full-screen game the CPU, the GPU and twice the Bluetooth bandwidth.",
-                                  count: model.settings.gameMode ? "On" : "Off")
+                                  summary: "macOS gives a full-screen game the CPU, the GPU and twice the Bluetooth bandwidth.")
             } footer: {
                 Text("Play in full screen: the green button, or Control-Command-F. Changes nothing in CrossOver.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1767,8 +1766,7 @@ struct EngineView: View {
                 }
             } header: {
                 ImprovementHeader(symbol: "fan", title: "Fans",
-                                  summary: "macOS raises the fans about a minute late; by then it has cut the processor to less than half its speed. With the fans already turning, it does not.",
-                                  count: model.fansState == .absent ? "Off" : "On")
+                                  summary: "macOS raises the fans about a minute late; by then it has cut the processor to less than half its speed. With the fans already turning, it does not.")
             } footer: {
                 Text("Write them in a game's launch options in Steam, before %command%, for example MGF_FANS=max NOTPROTON_ENV_WINENCPU=8 %command%. For the games NotProton runs. Apple silicon only.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1786,8 +1784,7 @@ struct EngineView: View {
                 }
             } header: {
                 ImprovementHeader(symbol: "square.stack.3d.up", title: "Shaders",
-                                  summary: "A game compiles each shader the first time it draws with it, and should not have to do it twice.",
-                                  count: model.settings.shaderCache ? "On" : "Off")
+                                  summary: "A game compiles each shader the first time it draws with it, and should not have to do it twice.")
             } footer: {
                 Text("For the games NotProton runs. Done from the menu bar while a game is closed; nothing is compiled, and nothing of CrossOver's own cache is touched.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1827,12 +1824,11 @@ struct EngineView: View {
     }
 }
 
-/// An improvement's title, what it does in a line, and where it is on.
+/// An improvement’s title and a short description; switches show its state.
 struct ImprovementHeader: View {
     let symbol: String
     let title: String
     let summary: String
-    let count: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1842,7 +1838,6 @@ struct ImprovementHeader: View {
                 Text(summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Text(count).font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
         .textCase(nil)
         .padding(.bottom, 2)
@@ -1863,8 +1858,7 @@ struct ImprovementSection: View {
             }
             ForEach(rows) { row in EngineSwitch(row: row, model: model) }
         } header: {
-            ImprovementHeader(symbol: part.symbol, title: part.title, summary: part.summary,
-                              count: available.isEmpty ? "" : "On in \(available.filter { model.engineKept($0) }.count) of \(available.count)")
+            ImprovementHeader(symbol: part.symbol, title: part.title, summary: part.summary)
                 .help(part.detail)
         } footer: {
             HStack(alignment: .firstTextBaseline) {
