@@ -1,0 +1,79 @@
+Adaptive game fan control — deferred design reference
+Saved 2026-11-15. This is a proposal, not implemented functionality.
+
+Scope of the deferred proposal
+------------------------------
+Add per-game fan control for CrossOver and NotProton. Preferred fan speed is
+70–100% of each fan's own maximum RPM, defaulting to 100%. It is a preference,
+not a hard ceiling: thermal protection can override it.
+
+Proposed application controls
+-----------------------------
+Existing helper enable/update controls; a preferred-speed control; selection
+from the shared game library; actual RPM, sensor temperature, and a status
+(ramping / holding / temperature override). Keep MGF_FANS=max as a 100% request.
+
+Process lifetime
+----------------
+Identify the actual Windows executable and bottle/prefix, not a surviving shell,
+Steam, wineserver, or a basename shared by multiple games. Track PID and process
+start time and handle games which spawn a shipping executable. Exit, crash, and
+SIGKILL have identical cleanup semantics. Retain control while any opted-in game
+remains. The helper works independently of the application window.
+
+Ramp and thermal response
+-------------------------
+Ramp from current measured RPM toward the selected speed over ten seconds with
+nonblocking timer updates. Do not lower an already higher speed merely to meet
+the selected percentage. Sample relevant CPU/GPU temperatures about once per
+second, using a rolling trend rather than a single sample. Sustained rapid rise
+near a validated threshold, or an excessive absolute temperature, triggers a
+ten-second ramp to 100%. Serious overheating bypasses the delay. Keep 100%
+latched until all controlled games in that session exit.
+
+Safety and feasibility questions
+--------------------------------
+1. Forced 70% can undercut macOS's own desired cooling. First investigate whether
+   supported hardware allows raising a minimum while retaining native automatic
+   escalation. Do not describe partial manual control as equivalent to Apple's
+   complete thermal management.
+2. Sensor names and meanings vary across Mac models; validate CPU/GPU coverage
+   and plausible readings on the actual hardware. No universal temperature or
+   degrees-per-second threshold has been established.
+3. Rapid startup heating can be normal; combine sustained slope and absolute
+   temperature. A hot but steady chip must also trigger escalation.
+4. Invalid/stale telemetry disables reduced-speed operation and requests maximum
+   cooling. If fan control fails, attempt automatic mode and report the failure.
+5. Avoid fighting another fan-control utility. Handle partial writes and failed
+   restoration explicitly; retain recovery state until restoration succeeds.
+6. Normal helper shutdown restores automatic control. SIGKILL cannot run cleanup;
+   LaunchDaemon restart must reconcile processes and hardware state. Immediate
+   restoration cannot be guaranteed while the helper is unavailable.
+7. Handle multiple games, sleep/wake, logout/user switching, and process-ID reuse.
+8. Cache sensor handles and game identities. Avoid shelling out, full VM-region
+   walks every tick, repeatedly parsing logs, or polling every process at high rate.
+9. Root helper accepts only bounded settings/identities, not arbitrary commands.
+10. Runtime validation of thermal behavior on supported hardware is still needed.
+
+Implementation sequence if resumed
+---------------------------------
+A. Validate live executable identity across Wine, Rosetta, and FEX; establish
+   reliable process lifetime and automatic cleanup.
+B. Add a nonblocking ten-second ramp to maximum with no reduced-speed mode.
+C. Validate temperature sensors and native fan-floor capabilities on each
+   supported hardware family before enabling adaptive/reduced-speed operation.
+D. Add reduced-speed controls and telemetry only after C is demonstrated.
+
+Current authorized work
+-----------------------
+Only actual executable checks, existing NotProton opt-in compatibility, and a
+ten-second ramp to 100%. A later user instruction also authorizes a native
+Choose Games selection dialog in Improvements; it edits the persistent exact
+executable list. No speed percentage, temperature curve, thermal overrides, or
+sensor-specific policies in this iteration.
+
+References
+----------
+https://developer.apple.com/documentation/dispatch/dispatchsourceprocess
+https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/RespondToThermalStateChanges.html
+https://github.com/exelban/stats/blob/master/Modules/Sensors/readers.swift
