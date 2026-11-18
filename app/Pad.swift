@@ -430,6 +430,7 @@ struct InstalledGame: Hashable, Identifiable {
     var executable: URL? = nil
     var launchScript: URL? = nil
     var bottle: URL? = nil
+    var iconURL: URL? = nil
     var id: String { appid }
     var isSteam: Bool { !LocalGames.isLocalID(appid) }
 }
@@ -1239,7 +1240,15 @@ enum CrossOverShortcuts {
             let id = LocalGames.profileID(target)
             // Finder's filename takes precedence over stale CFBundleName metadata.
             let name = app.deletingPathExtension().lastPathComponent
-            if found[id] == nil { found[id] = InstalledGame(appid: id, name: name, executable: target, launchScript: script, bottle: bottle.resolvingSymlinksInPath()) }
+            let iconURL: URL? = (info["CFBundleIconFile"] as? String).flatMap { name in
+                let filename = (name as NSString).pathExtension.isEmpty ? name + ".icns" : name
+                let icon = app.appendingPathComponent("Contents/Resources").appendingPathComponent(filename)
+                return fm.fileExists(atPath: icon.path) ? icon : nil
+            }
+            if found[id] == nil {
+                found[id] = InstalledGame(appid: id, name: name, executable: target, launchScript: script,
+                                          bottle: bottle.resolvingSymlinksInPath(), iconURL: iconURL)
+            }
         }
         return found.values.sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
     }

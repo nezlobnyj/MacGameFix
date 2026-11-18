@@ -15,7 +15,9 @@ the common window content side inset. Actions provides Install/Update/Repair/Rei
 and Remove. Installer status remains authoritative. Supported Patches opens a
 searchable dialog with purpose, requirements, testing status and instructions for
 the complete catalog. Game Feel provides per-game configuration without launch
-controls. Settings displays the configured Programs and bottle paths.
+controls. Its game list uses each CrossOver shortcut's bundled icon or cached
+Steam artwork, omitting the icon when neither is available. Settings displays
+the configured Programs and bottle paths.
 
 
 # MacGameFix 1.5.6: everything a user can see and do

@@ -1290,16 +1290,6 @@ struct ContentView: View {
                 SettingsView(model: model).padding(.top, 6)
                     .tabItem { Text("Settings") }
             }
-            HStack {
-                if model.busy {
-                    if let progress = model.progress {
-                        ProgressView(value: progress).frame(width: 160)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                Text(model.status).font(.callout)
-            }
         }
         .padding(16)
         // Five tabs of 107 pt each (the width "Improvements" sets), centred clear of the window's buttons:
@@ -1460,14 +1450,6 @@ struct GamesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Games").font(.title2.bold())
-                Text("\(model.libraryEntries.count) installed · \(model.hits.count) with patches")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Scan") { model.scan() }.disabled(model.busy)
-                Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
-            }
-            HStack {
                 TextField("Search games", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
                 Picker("Show", selection: $filter) {
                     ForEach(["All", "Patch available", "Needs attention"], id: \.self) { Text($0) }
@@ -1476,6 +1458,15 @@ struct GamesView: View {
                     Toggle("Only marked games to review", isOn: $model.onlyReview).font(.caption)
                 }
                 Spacer()
+                if model.busy {
+                    if let progress = model.progress {
+                        ProgressView(value: progress).frame(width: 160).accessibilityLabel("Patch progress")
+                    } else {
+                        ProgressView().controlSize(.small).accessibilityLabel("Working")
+                    }
+                }
+                Button("Scan") { model.scan() }.disabled(model.busy)
+                Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
             }
             Table(rows, selection: $selection) {
                 TableColumn("") { entry in
@@ -1504,12 +1495,15 @@ struct GamesView: View {
                 }.width(36)
                 TableColumn("Game") { entry in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.profile.name).fontWeight(.semibold)
+                        GameNameCell(game: entry.profile)
                         if let patch = hit(entry), patch.game.testing != nil || patch.game.supportStatus == "WIP" {
                             Text(patch.game.supportStatus == "WIP" ? "WIP" : "Testing").font(.caption).foregroundStyle(.orange)
                         }
                     }.padding(.vertical, 4).help(entry.folder.path)
                 }.width(min: 140, ideal: 200)
+                TableColumn("Source") { entry in
+                    Text(entry.profile.isSteam ? "Steam" : "Local").foregroundStyle(.secondary)
+                }.width(65)
                 TableColumn("Patch") { entry in
                     if let patch = hit(entry) { GameStatusCell(hit: patch, model: model) }
                     else { Text("Not available").foregroundStyle(.secondary) }
@@ -1562,7 +1556,6 @@ struct GamesView: View {
                 Button("It Works…") { model.fixReport(.works) }.disabled(model.busy || model.fixReportHit(.works) == nil)
                 Button("Works Without the Fix…") { model.fixReport(.without) }.disabled(model.busy || model.fixReportHit(.without) == nil)
             }
-            Text("Local games: \(Libraries.programsFolder().path)").font(.caption).foregroundStyle(.secondary)
             if !FileManager.default.fileExists(atPath: Libraries.programsFolder().path) {
                 Text("CrossOver’s configured Programs folder is unavailable. Check System Integration in CrossOver preferences.")
                     .font(.caption).foregroundStyle(.orange)
@@ -2126,12 +2119,8 @@ struct ControllersView: View {
                 }
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
-                        HStack(spacing: 10) {
-                            PadCover(appid: game.appid, height: 42)
-                            Text(game.name).foregroundStyle(ownOptions(game).isEmpty ? Color.primary : Color.accentColor)
-                                .help(game.executable?.path ?? game.name)
-                        }
-                        .padding(.vertical, 2)
+                        GameNameCell(game: game, customized: !ownOptions(game).isEmpty)
+                            .padding(.vertical, 2)
                     }
                     TableColumn("Settings") { game in
                         VStack(alignment: .leading) {
@@ -2503,6 +2492,15 @@ final class PadCovers {
     static let shared = PadCovers()
     private var images: [String: NSImage] = [:]
     private var none: Set<String> = []
+    private var shortcutIcons: [URL: NSImage] = [:]
+
+    func shortcutIcon(at url: URL?) -> NSImage? {
+        guard let url else { return nil }
+        if let image = shortcutIcons[url] { return image }
+        guard let image = NSImage(contentsOf: url), image.isValid else { return nil }
+        shortcutIcons[url] = image
+        return image
+    }
 
     func image(_ appid: String) -> NSImage? {
         if let image = images[appid] { return image }
@@ -2529,6 +2527,33 @@ final class PadCovers {
         let image = NSImage(cgImage: thumb, size: NSSize(width: thumb.width, height: thumb.height))
         images[appid] = image
         return image
+    }
+}
+
+struct GameNameCell: View {
+    let game: InstalledGame
+    var customized = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            GameListIcon(game: game)
+            Text(game.name).fontWeight(.regular)
+                .foregroundStyle(customized ? Color.accentColor : Color.primary)
+        }.help(game.executable?.path ?? game.name)
+    }
+}
+
+/// Actual game artwork only; absent artwork adds no placeholder or empty frame.
+struct GameListIcon: View {
+    let game: InstalledGame
+
+    var body: some View {
+        if let image = PadCovers.shared.shortcutIcon(at: game.iconURL)
+            ?? (game.isSteam ? PadCovers.shared.image(game.appid) : nil) {
+            Image(nsImage: image).resizable().scaledToFit()
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+        }
     }
 }
 

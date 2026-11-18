@@ -1018,6 +1018,7 @@ enum GameLibrary {
                 entries[i].profile.executable = exe
                 entries[i].profile.launchScript = shortcut.launchScript
                 entries[i].profile.bottle = shortcut.bottle
+                entries[i].profile.iconURL = shortcut.iconURL
             } else {
                 let patch = hits.first { hit in
                     hit.game.root(for: exe)?.path == hit.folder.resolvingSymlinksInPath().path
