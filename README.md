@@ -39,21 +39,19 @@ archived repository.
 
 - **Finds the games.** It reads the libraries of the native macOS Steam (where a
   Steam Play tool installs Windows games), the libraries of the Steam inside
-  each CrossOver bottle, and any folder you add. Only the supported games below
-  are ever shown; nothing else in your libraries is named.
+  each CrossOver bottle, and any folder you add. Installed Steam games and the launchers from CrossOver’s configured Programs
+  folder appear in Games and Game Feel, whether or not a patch is available.
 - **Says what is installed**, for each game, by asking that game's installer.
 - **Installs or removes** the fix for one game or several at once. Removing puts
   the game's own files back.
 
 Quit a game before installing or removing its fix.
 
-The window has four tabs, and a fifth once the Wine modules are in a CrossOver:
-**Games**, the fixes above, in a table: each game's symptom, what its fix requires, its state, *Keep*
-and where a fix that writes registry keys goes, shown *All* (every supported game on this Mac),
-*Fixed*, *Not fixed*, or *All fixes*, which adds the fixes for games that are not on this Mac; under
-the table, **It Works…** and **Works Without the Fix…** report a game you played, one selected at a
-time (see [Reporting a problem](#reporting-a-problem));
-**Improvements**, the one part that changes CrossOver
+The window has five tabs. **Games** lists the installed library, with or without
+an available patch: its patch status, requirements, Keep Applied, patch actions,
+target prefix and Launch. The Supported Patches dialog lists the full patch
+catalog, including games not installed. **Game Feel** uses the same library for
+controller configuration and has no Launch controls. **Improvements**, the one part that changes CrossOver
 itself, one section each: *DualSense controllers* (patched Wine modules for a DualSense's haptics on a
 cable and over Bluetooth, the pad on Bluetooth as if on a cable, XInput, trigger effects for a game
 that sets none, the pad's audio output through SetupAPI and XAudio2, and the Edge or the pad shown to a
@@ -1238,21 +1236,46 @@ GAIDEN 3's third-party DLLs, which the app carries for its fix, come with their
 notices and the LGPL's text in `fixes/ng3-THIRD-PARTY-LICENCES.md`, which also
 says where their source is.
 
-### CrossOver shortcut discovery and controller profiles
+### Non-Steam games from CrossOver shortcuts
 
-Read CrossOver's ProgramsFolderPath and BottleDir preferences to discover named
-shortcuts and their exact executable, bottle and launch wrapper. Local profiles
-retain their executable-based identity when a shortcut is renamed. Steam profile
-IDs and separate installations are preserved when merging shortcut records.
+Games and Game Feel share an installed library assembled from Steam manifests,
+CrossOver shortcuts and supported installations in manually added patch folders.
+The Programs location follows CrossOver’s `ProgramsFolderPath` preference; the
+default `~/Applications/CrossOver` is used only when that preference is unset.
+Bottle discovery reads `BottleDir` and installed CrossOver configurations.
 
-The shared discovery backend matches shortcut executable names and catalog
-layouts to supported patches without recursively scanning bottles. Game Mode
-uses the same shortcut targets and removes obsolete links.
+CrossOver launcher names supply friendly titles. Renaming a launcher and scanning
+again updates the title while retaining the executable-based local profile ID.
+Steam/shortcut duplicates retain their Steam profile IDs and presets. Matching a
+shortcut’s declared executable and the patch catalog’s expected layout locates
+supported non-Steam installations without recursively searching bottles. Prefix
+patches use the originating bottle, with the existing prefix selection available.
 
-Game Feel supports local profiles. A single configured profile per bottle is
-selected for normal CrossOver launches through an owned STEAM_COMPAT_APP_ID
-entry in cxbottle.conf. Resetting the profile removes that entry; conflicting
-profiles and pre-existing identity overrides are reported rather than replaced.
-Fully quit the bottle before restarting to apply controller identity changes.
+The Games table lists patch status, requirements, Keep Applied, contextual patch
+actions and Launch. Install runs once; Install & Keep Applied also enables the
+background agent after success. Reinstall runs the installer again; Remove also
+turns off Keep Applied. Status comes from each installer’s read-only checks, and
+is refreshed after an action. Supported Patches opens the full catalog, including
+uninstalled games, purposes and requirements. Game Feel has configuration only.
 
-Run bash app/test-local-games.sh for isolated discovery and profile tests.
+For normal CrossOver launches, install the DualSense improvement and customize
+one game's profile per bottle. MacGameFix records its local profile ID in the
+bottle's `cxbottle.conf` under `[EnvironmentVariables]` as
+`STEAM_COMPAT_APP_ID`. CrossOver's own launcher reads this before starting the
+controller service, so the profile applies when launching from CrossOver,
+including the game's helper processes. Fully quit the bottle before the next
+launch if it is already running; changing controller identity requires a new
+controller service.
+
+Game Feel shows whether the normal-launch profile was enabled or could not be
+configured. Resetting that game's options and diagnostics removes the environment
+entry owned by MacGameFix. Existing user-defined game identities are preserved
+and reported as conflicts. If multiple executables in one bottle have configured
+profiles, MacGameFix removes its previous selection and reports the ambiguity;
+use one game per bottle. **Launch** runs the original shortcut wrapper in its originating bottle,
+without asking for a CrossOver installation or bottle. Duplicate executable names are excluded from the
+audio fallback map, but bottle profile selection uses the exact saved identity.
+
+With Game Mode enabled, shortcut targets supply executable names for its
+CrossOver loader bundles. This still requires a supported CrossOver build and a
+full-screen game. Non-Steam launch support currently uses CrossOver bottles.

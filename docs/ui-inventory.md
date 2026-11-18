@@ -1,5 +1,23 @@
 <!-- Working reference for writing the user guide, read at the fix-works-report branch, based on 2a83427 (MacGameFix 1.5.6): the app's source with that branch's own edits. Strings are quoted from the code; file:line refer to app/. The line references of what was here before were carried to this state through each file's diff and spot-checked, and the new ones read at it. Regenerate it when the UI changes; it is not the guide itself. -->
 
+## Games library update (2026-11-13)
+
+Games and Game Feel share the discovered installed library. Steam manifests,
+CrossOver shortcuts from its `ProgramsFolderPath` preference, and manually found
+supported patch installations feed the shared snapshot. Shortcut executable
+names and declared catalog layouts locate non-Steam patches; prefix patches use
+the originating bottle. Duplicate Steam/shortcut installations retain their Steam
+profile identity and exact shortcut launch source.
+
+Games has a leading play-icon Launch column, followed by Game, Patch, Requires,
+Keep applied, Actions and Goes into. Games, Game Feel and Report tables share
+the common window content side inset. Actions provides Install/Update/Repair/Reinstall, Install & Keep Applied,
+and Remove. Installer status remains authoritative. Supported Patches opens a
+searchable dialog with purpose, requirements, testing status and instructions for
+the complete catalog. Game Feel provides per-game configuration without launch
+controls. Settings displays the configured Programs and bottle paths.
+
+
 # MacGameFix 1.5.6: everything a user can see and do
 
 Read from all nine Swift files, the README and the GitHub issue forms the app opens, at the fix-works-report branch, based on 2a83427 (version 1.5.6, `build-app.sh:55`).

@@ -322,9 +322,9 @@ enum FixState: Equatable {
         switch self {
         case .unknown: return "…"
         case .installed: return "Installed"
-        case .outdated: return "Older build: install to update"
+        case .outdated: return "Update available"
         case .absent: return "Not installed"
-        case .half: return "Half installed"
+        case .half: return "Needs repair (incomplete)"
         case .broken: return "Needs repair"
         case .noCarrier: return "Cannot be fixed here"
         case .noRecipe: return "No recipe for this build yet"
