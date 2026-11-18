@@ -786,3 +786,10 @@ shipping children. The current Wine alias lookup is per executable basename per
 loader. The dialog explicitly warns that a shared basename is excluded across
 bottles; no independent per-bottle routing or native-app prohibition is claimed.
 No force controls or global Game Mode policy changes are added.
+
+
+### AWDL suppression (Improvements)
+
+- **Suppress AWDL**: two-state switch, default OFF. ON follows actual macOS Game Mode when Game Mode integration is ON; otherwise suppresses system-wide.
+- **Helper status**: current authenticated helper response/error and contextual activity. **Repair Helper…** installs or repairs with administrator authorization.
+- Footer explains current switch context, peer-to-peer service impact and expiring background suppression. No AWDL menu item, application list or Troubleshooting tab.

@@ -108,6 +108,7 @@ struct AutoSettings: Codable {
     var batteryIcon = "raccoon"
     /// CrossOver's games run from a bundle that says it is a game (GameMode.swift).
     var gameMode = false
+    var suppressAWDL = false
     /// Games also lists the fixes still being tested: games.json's "testing" table.
     var testingFixes = false
     /// Each NotProton game's compiled shaders are kept whole (ShaderCache.swift).
@@ -134,6 +135,7 @@ struct AutoSettings: Codable {
         padBattery = try c.decodeIfPresent(Bool.self, forKey: .padBattery) ?? true
         batteryIcon = try c.decodeIfPresent(String.self, forKey: .batteryIcon) ?? "raccoon"
         gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? false
+        suppressAWDL = try c.decodeIfPresent(Bool.self, forKey: .suppressAWDL) ?? false
         testingFixes = try c.decodeIfPresent(Bool.self, forKey: .testingFixes) ?? false
         shaderCache = try c.decodeIfPresent(Bool.self, forKey: .shaderCache) ?? true
     }

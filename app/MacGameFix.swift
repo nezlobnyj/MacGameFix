@@ -67,6 +67,8 @@ final class Model: ObservableObject {
     @Published var fansState = Fans.state()
     @Published var fansLine = Fans.lastLine()
     @Published var fansError = ""
+    @Published var awdlStatus = "Checking helper…"
+    @Published var awdlError = ""
     @Published var agentOn = LaunchAgent.enabled
     @Published var events: [AgentEvent] = []
     @Published var updateLine = ""
@@ -127,6 +129,7 @@ final class Model: ObservableObject {
     static let settingsNotification = Notification.Name("io.github.macgamefix.settings")
 
     init() {
+        AWDL.start()
         loadCatalog()
         refreshEvents()
         settings.seen = Date()
@@ -258,6 +261,26 @@ final class Model: ObservableObject {
     }
 
     /// The fan helper, installed (or brought up to date) or removed: macOS asks for the password.
+    func setAWDL(_ on: Bool) {
+        settings.suppressAWDL = on
+        settings.save()
+        AWDL.refresh()
+        if on && !AWDL.helperInstalled {
+            repairAWDL()
+        }
+    }
+
+    func repairAWDL() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            let error = await Task.detached { AWDL.repair() }.value
+            awdlError = error == "Cancelled." ? "" : (error ?? "")
+            AWDL.refresh()
+            busy = false
+        }
+    }
+
     func setFans(_ on: Bool) {
         busy = true
         Task {
@@ -1752,6 +1775,30 @@ struct EngineView: View {
             }
 
             Section {
+                LabeledContent("Suppress AWDL") {
+                    Toggle("Suppress AWDL", isOn: Binding(
+                        get: { model.settings.suppressAWDL }, set: { model.setAWDL($0) }))
+                        .labelsHidden().toggleStyle(.switch).disabled(model.busy)
+                }
+                LabeledContent("Helper status") {
+                    Button(AWDL.helperInstalled ? "Repair Helper…" : "Install Helper…") { model.repairAWDL() }
+                        .disabled(model.busy)
+                }
+                Text(model.awdlStatus).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !model.awdlError.isEmpty {
+                    Text(model.awdlError).font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } header: {
+                ImprovementHeader(symbol: "antenna.radiowaves.left.and.right.slash", title: "AWDL",
+                                  summary: "Reduces interference from Apple’s peer-to-peer wireless interface.")
+            } footer: {
+                Text(AWDL.explanation(enabled: model.settings.suppressAWDL, gameMode: model.settings.gameMode))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 LabeledContent("Enable game fan control") {
                     HStack(spacing: 12) {
                         Button("Select Games…") { choosingFanGames = true }
@@ -1843,6 +1890,7 @@ struct EngineView: View {
         .task {
             while !Task.isCancelled {
                 model.fansLine = Fans.lastLine()
+                model.awdlStatus = AWDL.status
                 do { try await Task.sleep(for: .seconds(2)) } catch { break }
             }
         }

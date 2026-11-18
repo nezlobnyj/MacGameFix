@@ -101,6 +101,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                             queue: .main) { _ in
             MainActor.assumeIsolated { NSApp.terminate(nil) }
         }
+        AWDL.start()
         Notifier.start()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
