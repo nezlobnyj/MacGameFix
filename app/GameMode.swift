@@ -20,6 +20,126 @@
 import Foundation
 
 enum GameMode {
+    /// Activity and enablement policy are independent; Automatic is not an
+    /// activity state. Unknown/error must never be displayed as Off.
+    struct PolicyStatus: Sendable {
+        var activity = "Checking…"
+        var policy = "Checking…"
+        var detail: String?
+        var checked: Date?
+    }
+
+    private static let policyTool: String? = {
+        // Respect xcode-select before considering separately installed copies.
+        if let path = policyOutput("/usr/bin/xcrun", arguments: ["--find", "gamepolicyctl"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) { return path }
+        return ["/usr/local/bin/gamepolicyctl", "/opt/homebrew/bin/gamepolicyctl"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }()
+
+    /// Runs off the UI thread. A stalled XPC reply must not hang the window or
+    /// accumulate polling processes. This code only ever invokes `status`.
+    private static func policyOutput(_ executable: String, arguments: [String]) -> String? {
+        let process = Process(), pipe = Pipe(), ended = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = "C"
+        process.environment = environment
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in ended.signal() }
+        do { try process.run() } catch { return nil }
+        if ended.wait(timeout: .now() + 3) == .timedOut {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+            return nil
+        }
+        guard process.terminationStatus == 0 else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(decoding: data.prefix(16384), as: UTF8.self)
+    }
+
+    static func readPolicyStatus() -> PolicyStatus {
+        guard let tool = policyTool else {
+            return PolicyStatus(activity: "Unavailable", policy: "Unknown",
+                                detail: "gamepolicyctl was not found. Install Xcode or provide the command-line tool.")
+        }
+        guard let output = policyOutput(tool, arguments: ["game-mode", "status"]) else {
+            return PolicyStatus(activity: "Unavailable", policy: "Unknown",
+                                detail: "macOS did not return Game Mode status. No policy was changed.")
+        }
+        let plain = output.replacingOccurrences(of: "\u{1b}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+            .lowercased()
+        let activity: String
+        if plain.contains("game mode is on.") { activity = "On" }
+        else if plain.contains("game mode is off.") { activity = "Off" }
+        else { activity = "Unknown" }
+        let policy: String
+        // "Policy ... disabled" means automatic evaluation is disabled for
+        // BOTH overrides. Only the following forced-always line identifies which.
+        if plain.contains("game mode is forced always on") { policy = "Forced On" }
+        else if plain.contains("game mode is forced always off") { policy = "Forced Off" }
+        else if plain.contains("policy is currently automatic") { policy = "Automatic" }
+        else { policy = "Unknown" }
+        return PolicyStatus(activity: activity, policy: policy,
+                            detail: activity == "Unknown" || policy == "Unknown"
+                                ? "The installed gamepolicyctl returned an unrecognized status. No policy was changed." : nil,
+                            checked: Date())
+    }
+
+    struct ExcludedGame: Codable, Identifiable, Hashable, Sendable {
+        let id: String
+        let name: String
+        let folder: String
+        let executable: String?
+
+        init(_ game: LibraryEntry) {
+            id = game.id
+            name = game.profile.name
+            folder = game.folder.resolvingSymlinksInPath().standardizedFileURL.path
+            executable = game.profile.executable?.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+    }
+    struct ExclusionFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+    // Outside GameMode/: toggling integration off must not erase preferences.
+    static var exclusionsFile: URL { Paths.support.appendingPathComponent("game-mode-exclusions.json") }
+
+    static func exclusionData() throws -> Data {
+        guard FileManager.default.fileExists(atPath: exclusionsFile.path) else { return Data() }
+        let info = try FileManager.default.attributesOfItem(atPath: exclusionsFile.path)
+        guard info[.type] as? FileAttributeType == .typeRegular,
+              ((info[.size] as? NSNumber)?.intValue ?? 1048577) <= 1048576 else {
+            throw ExclusionFailure(message: "The Game Mode exclusions file must be a regular file no larger than 1 MB.")
+        }
+        return try Data(contentsOf: exclusionsFile)
+    }
+    static func excludedGames(in data: Data) throws -> [ExcludedGame] {
+        if data.isEmpty { return [] }
+        let games = try JSONDecoder().decode([ExcludedGame].self, from: data)
+        guard games.count <= 4096, Set(games.map(\.id)).count == games.count,
+              games.allSatisfy({ $0.folder.hasPrefix("/") && ($0.executable?.hasPrefix("/") ?? true) }) else {
+            throw ExclusionFailure(message: "Invalid Game Mode exclusions file. Existing links were left unchanged.")
+        }
+        return games
+    }
+    static func saveExclusions(_ games: [ExcludedGame], replacing original: Data) throws {
+        let lock = InstallLock()
+        defer { lock.release() }
+        guard try exclusionData() == original else {
+            throw ExclusionFailure(message: "Exclusions changed outside this dialog. Reopen Exclude Games to load the latest choices.")
+        }
+        let data = try JSONEncoder().encode(games.sorted { $0.id < $1.id })
+        _ = try excludedGames(in: data)
+        guard data.count <= 1048576 else { throw ExclusionFailure(message: "Too many Game Mode exclusions.") }
+        try FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+        try data.write(to: exclusionsFile, options: .atomic)
+    }
+
     /// The CrossOver releases enabled for the loader-link mechanism above:
     /// 26.1 and 26.3, Preview 20261006, 20261015 and 20261111 (build 41303).
     static let checked = ["26.1.0.", "26.3.0.", "27.0.0.41069", "27.0.0.41073", "27.0.0.41303"]
@@ -103,6 +223,9 @@ enum GameMode {
             "CFBundlePackageType": "APPL",
             "CFBundleInfoDictionaryVersion": "6.0",
             "LSApplicationCategoryType": "public.app-category.games",
+            // Explicitly opt in: the games category alone does not guarantee
+            // automatic Game Mode eligibility on current macOS releases.
+            "LSSupportsGameMode": true,
             // As CrossOver's own loader declares: Wine shows a process in the Dock when it opens a window.
             "LSUIElement": true,
             "NSPrincipalClass": "WineApplication",
@@ -151,15 +274,176 @@ enum GameMode {
         return (copy, changed)
     }
 
-    /// Game Mode covers the same explicit launcher targets as Game Feel.
+    // Runtime coverage is deliberately separate from LocalGames.catalog and
+    // GameLibrary: shipping children must not become extra UI/profile entries.
+    private struct DirectoryStamp: Codable {
+        let path: String
+        let modified: TimeInterval
+    }
+    private struct RuntimeScan: Codable {
+        let inputs: [String]
+        let at: Date
+        let directories: [DirectoryStamp]
+        let names: [String]
+    }
+    private static var runtimeScanFile: URL { root.appendingPathComponent("runtime-executables.json") }
+
+    /// Do not turn a shortcut directly in C:\\ or Program Files into a scan of
+    /// the entire bottle. Such a shortcut still gets its explicit target link.
+    private static func gameDirectory(_ directory: URL) -> Bool {
+        let generic: Set<String> = ["drive_c", "windows", "system32", "syswow64", "program files",
+                                    "program files (x86)", "programdata", "users", "steamapps", "common",
+                                    "steam", "bottles", "games"]
+        return directory.path != "/" && !generic.contains(directory.lastPathComponent.lowercased())
+    }
+
+    /// A shortcut may point straight into Project/Binaries/Win64. Include its
+    /// install's neighbouring runtime folders, rather than scanning the bottle.
+    private static func shortcutDirectory(_ executable: URL) -> URL {
+        var directory = executable.deletingLastPathComponent()
+        let runtimeFolders: Set<String> = ["binaries", "bin", "bin32", "bin64", "win32", "win64", "x86", "x64", "launcher"]
+        while runtimeFolders.contains(directory.lastPathComponent.lowercased()) {
+            let parent = directory.deletingLastPathComponent()
+            guard gameDirectory(parent) else { break }
+            directory = parent
+        }
+        return directory
+    }
+
+    /// CrossOver's Steam manifests supply install roots even without a desktop
+    /// shortcut. Native-only Steam/NotProton libraries are not added here.
+    private static func runtimeDirectories(shortcuts: [InstalledGame]) -> [URL] {
+        var common = Libraries.bottleLibraries()
+        for bottle in Libraries.bottles() {
+            for programFiles in ["Program Files (x86)", "Program Files"] {
+                common.append(bottle.appendingPathComponent("drive_c/\(programFiles)/Steam/steamapps/common"))
+            }
+        }
+        var uniqueCommon = Set<String>()
+        common = common.filter { uniqueCommon.insert($0.resolvingSymlinksInPath().standardizedFileURL.path).inserted }
+        var directories = PadExes.games(in: common).map { $0.folder.resolvingSymlinksInPath().standardizedFileURL }
+        for shortcut in shortcuts {
+            guard let executable = shortcut.executable else { continue }
+            let resolved = executable.resolvingSymlinksInPath().standardizedFileURL
+            // A matching Steam install already covers bootstrap and children.
+            if directories.contains(where: { resolved.path.hasPrefix($0.path + "/") }) { continue }
+            let directory = shortcutDirectory(resolved)
+            if gameDirectory(directory) { directories.append(directory) }
+        }
+        var roots: [URL] = []
+        for directory in directories.sorted(by: { ($0.path.count, $0.path) < ($1.path.count, $1.path) }) {
+            if roots.contains(where: { directory.path == $0.path || directory.path.hasPrefix($0.path + "/") }) { continue }
+            roots.append(directory)
+        }
+        return roots
+    }
+
+    private static func directoryStamp(_ directory: URL) -> DirectoryStamp? {
+        guard let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
+              values.isDirectory == true, let modified = values.contentModificationDate else { return nil }
+        return DirectoryStamp(path: directory.path, modified: modified.timeIntervalSince1970)
+    }
+
+    /// Header-only validation: no executable is launched, and no imports or
+    /// entire multi-hundred-MB shipping image need to be read.
+    private static func windowsExecutable(_ url: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        do {
+            guard let dos = try file.read(upToCount: 64), dos.count == 64,
+                  dos[0] == 0x4d, dos[1] == 0x5a else { return false }
+            let offset = (0..<4).reduce(UInt64(0)) { $0 | UInt64(dos[60 + $1]) << ($1 * 8) }
+            guard offset >= 64, offset <= 4 * 1024 * 1024 else { return false }
+            try file.seek(toOffset: offset)
+            return try file.read(upToCount: 4) == Data([0x50, 0x45, 0, 0])
+        } catch { return false }
+    }
+
+    /// Include every valid runtime executable under known game installations,
+    /// at arbitrary depth. No bottle-wide scan and no additions to the UI catalog.
     static func currentNames(_ loaders: [Loader], now: Date = Date(),
-                             shortcuts: [InstalledGame]? = nil) -> Set<String> {
-        let excluded = wineOwn(loaders)
-        return Set(LocalGames.catalog(shortcuts: shortcuts).compactMap { game in
-            guard let name = game.executable?.lastPathComponent,
-                  !excluded.contains(name.lowercased()) else { return nil }
-            return name
-        })
+                             shortcuts: [InstalledGame]? = nil, exclusions: [ExcludedGame]? = nil) -> Set<String> {
+        guard let optedOut = exclusions ?? (try? excludedGames(in: exclusionData())) else { return [] }
+        let shortcuts = shortcuts ?? CrossOverShortcuts.installed()
+        let excluded = wineOwn(loaders).union(["steam.exe", "steamwebhelper.exe", "uninstall.exe", "unins000.exe"])
+        let blockedRoots = optedOut.map { game -> String in
+            if let path = game.executable {
+                let directory = shortcutDirectory(URL(fileURLWithPath: path))
+                let installation = URL(fileURLWithPath: game.folder)
+                // A Steam/patch install root can be wider than Project/Binaries;
+                // exclude its bootstrap as well as the shipping executable.
+                if gameDirectory(installation), path.hasPrefix(installation.path + "/"),
+                   directory.path == installation.path || directory.path.hasPrefix(installation.path + "/") {
+                    return installation.path
+                }
+                return gameDirectory(directory) ? directory.path : ""
+            }
+            return gameDirectory(URL(fileURLWithPath: game.folder)) ? game.folder : ""
+        }.filter { !$0.isEmpty }
+        let blockedTargets = Set(optedOut.compactMap(\.executable))
+        var directories = runtimeDirectories(shortcuts: shortcuts)
+        // Saved opt-outs must still veto shared aliases after their shortcut is
+        // removed. These extra roots only contribute blocked names, never UI rows.
+        for path in blockedRoots where !directories.contains(where: { path == $0.path || path.hasPrefix($0.path + "/") }) {
+            directories.append(URL(fileURLWithPath: path))
+        }
+        let targets = shortcuts.compactMap(\.executable) + blockedTargets.map { URL(fileURLWithPath: $0) }
+        let inputs = directories.map { "directory:" + $0.path }.sorted()
+            + targets.map { "target:" + $0.path }.sorted() + excluded.sorted().map { "excluded:" + $0 }
+            + optedOut.map { "opt-out:" + $0.id + "|" + $0.folder + "|" + ($0.executable ?? "") }.sorted()
+        if let data = try? Data(contentsOf: runtimeScanFile),
+           let scan = try? JSONDecoder().decode(RuntimeScan.self, from: data), scan.inputs == inputs,
+           now >= scan.at, now.timeIntervalSince(scan.at) < 1800,
+           scan.directories.allSatisfy({ stamp in
+               directoryStamp(URL(fileURLWithPath: stamp.path))?.modified == stamp.modified
+           }) {
+            return Set(scan.names)
+        }
+        var names: [String: String] = [:]
+        var blockedNames = Set<String>()
+        func blocked(_ url: URL) -> Bool {
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            return blockedTargets.contains(path) || blockedRoots.contains { path.hasPrefix($0 + "/") }
+        }
+        func include(_ url: URL) {
+            let name = url.lastPathComponent, lower = name.lowercased()
+            guard lower.hasSuffix(".exe"), !excluded.contains(lower) else { return }
+            if blocked(url) { blockedNames.insert(lower) }
+            else if names[lower] == nil { names[lower] = name }
+        }
+        // Explicit targets retain coverage even if directory traversal is denied.
+        for executable in targets.sorted(by: { $0.path < $1.path }) { include(executable) }
+        var stamps: [DirectoryStamp] = []
+        var complete = true
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        for directory in directories {
+            guard let stamp = directoryStamp(directory) else { complete = false; continue }
+            stamps.append(stamp)
+            guard let walk = fm.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
+                                           options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                                           errorHandler: { _, _ in complete = false; return true }) else {
+                complete = false; continue
+            }
+            for case let url as URL in walk {
+                guard let values = try? url.resourceValues(forKeys: keys) else { complete = false; continue }
+                if values.isSymbolicLink == true { walk.skipDescendants(); continue }
+                if values.isDirectory == true {
+                    if let stamp = directoryStamp(url) { stamps.append(stamp) } else { complete = false }
+                } else if values.isRegularFile == true, url.pathExtension.lowercased() == "exe",
+                          !excluded.contains(url.lastPathComponent.lowercased()), windowsExecutable(url) {
+                    include(url)
+                }
+            }
+        }
+        // Loader aliases are per-name, not per-bottle. An exclusion vetoes a
+        // shared basename too; otherwise the excluded game would stay eligible.
+        let result = names.filter { !blockedNames.contains($0.key) }.map(\.value).sorted()
+        if complete, let data = try? JSONEncoder().encode(RuntimeScan(inputs: inputs, at: now, directories: stamps, names: result)) {
+            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try? data.write(to: runtimeScanFile, options: .atomic)
+        }
+        return Set(result)
     }
 
     /// The exes Wine itself ships: services, explorer and the rest.
@@ -179,20 +463,26 @@ enum GameMode {
     /// Puts every bundle and link in place; what it changed, for the log.
     @discardableResult
     static func keep(shortcuts: [InstalledGame]? = nil) -> [String] {
+        let lock = InstallLock()
+        defer { lock.release() }
+        let optedOut: [ExcludedGame]
+        do { optedOut = try excludedGames(in: exclusionData()) }
+        catch { return ["Game Mode: could not read exclusions; existing links left unchanged. " + error.localizedDescription] }
         let fm = FileManager.default
         let loaders = loaders()
         guard !loaders.isEmpty else { return [] }
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let names = currentNames(loaders, shortcuts: shortcuts)
+        let names = currentNames(loaders, shortcuts: shortcuts, exclusions: optedOut)
         var changed: [String] = []
         for loader in loaders {
             guard let bundled = makeBundle(for: loader), let dir = winetemp(for: loader.path) else { continue }
             let copy = bundled.copy
             if bundled.changed { register(bundle(for: loader)) }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            // Remove links left by the former executable scan or deleted shortcuts.
+            // Remove only our links whose game installation/target disappeared.
+            let lowerNames = Set(names.map { $0.lowercased() })
             for link in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-            where !names.contains(link.lastPathComponent) {
+            where !lowerNames.contains(link.lastPathComponent.lowercased()) {
                 if let destination = try? fm.destinationOfSymbolicLink(atPath: link.path),
                    destination.hasPrefix(root.path + "/") { try? fm.removeItem(at: link) }
             }
@@ -234,6 +524,8 @@ enum GameMode {
 
     /// Takes every link of ours out of ntdll's folders, and the bundles with them.
     static func remove() {
+        let lock = InstallLock()
+        defer { lock.release() }
         let fm = FileManager.default
         for dir in (try? fm.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)) ?? []
         where dir.lastPathComponent.hasPrefix("winetemp-") {

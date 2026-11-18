@@ -729,3 +729,59 @@ These matter for the guide. The quoted on-screen labels in the code are what use
 - The README says *Keep it applied*; the column is titled "Keep", and that phrase only appears in its tooltip and in the menu bar.
 - The README describes an Update button "for every CrossOver app and NotProton runner". It only appears when a row that is on is behind.
 - "Check Now" in the window and "Check for Updates" in the menu bar both install a newer catalog right away, whatever the update mode.
+
+## Game Mode runtime coverage
+
+Game Mode prepares links for shortcut targets and valid Windows executables in
+known game installation roots, including nested shipping children. This internal
+coverage does not add rows or profiles to Games, Game Feel, Report, or the fan
+selection dialog. The UI remains shortcut-based. Preparing these links does not
+mean Game Mode is currently active; macOS still decides activation in fullscreen.
+
+## Application lifetime
+
+Only the main window process appears in the Dock. The menu-bar agent reapplies
+accessory activation policy after launch, avoiding a second Dock icon.
+Closing the last main window ends only its window process and leaves the
+menu-bar agent running. The menu-bar Open action can start the window again.
+Explicit Quit (Dock, app menu, or menu-bar Quit MacGameFix) coordinates both
+processes through a distributed quit notification. Active patch operations
+finish before the window process exits.
+
+## Game Mode status and policy
+
+The Game Mode section shows **Current status** (On/Off) separately from
+**Enablement policy** (Automatic/Forced On/Forced Off). It queries the selected
+Xcode's `gamepolicyctl`, falling back to an installed copy, every five seconds
+while the view's task is active. Queries run off the UI thread with a timeout.
+Unknown output or failure is shown as Unknown/Unavailable, never assumed Off.
+
+The footer explains that opening MacGameFix can disengage Game Mode by taking
+focus from the fullscreen game. These are system-wide readings, independent
+of the CrossOver recognition toggle. No policy-setting control is implemented.
+
+Parser note: gamepolicyctl says its enablement policy is "disabled" for BOTH
+forced overrides. Its separate "forced always on/off" line identifies the
+actual override; "disabled" alone must not be parsed as Forced Off.
+
+## Game Mode opt-outs
+
+The global row is **Enable Game Mode integration**, with **Exclude Games…** beside
+the switch (disabled while integration is off or the app is busy). All recognized
+CrossOver games are included by default. Current status/policy remain read-only.
+
+**Exclude Games from Game Mode** is a native SwiftUI sheet with search, checkbox
+rows, installation/executable paths, **Include All**, **Cancel**, and **Save**.
+Checked means excluded. Existing saved exclusions remain visible after a shortcut
+is removed, and the dialog does not recursively discover new UI games.
+
+Preferences are stored in `game-mode-exclusions.json`, outside the generated
+GameMode directory, so toggling integration off preserves them. Save detects
+external edits, uses an atomic write, and reconciles owned loader links when
+integration is enabled. Changes take effect on the next game launch.
+
+An exclusion covers the installation's discovered runtime executables, including
+shipping children. The current Wine alias lookup is per executable basename per
+loader. The dialog explicitly warns that a shared basename is excluded across
+bottles; no independent per-bottle routing or native-app prohibition is claimed.
+No force controls or global Game Mode policy changes are added.

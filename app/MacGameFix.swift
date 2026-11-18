@@ -59,6 +59,7 @@ final class Model: ObservableObject {
     @Published var settings = AutoSettings.load()
     /// Which CrossOvers Game Mode covers, or why none (GameMode.swift).
     @Published var gameModeLine = ""
+    @Published var gameModeStatus = GameMode.PolicyStatus()
     /// How many games' compiled shaders there are and how many are whole (ShaderCache.swift).
     @Published var shaderLine = ""
     /// The fan helper (Fans.swift): whether it is in place, what it last said, and what went
@@ -1690,6 +1691,7 @@ struct GamePrefixCell: View {
 /// updates they share.
 struct EngineView: View {
     @ObservedObject var model: Model
+    @State private var excludingGameModeGames = false
 
     var body: some View {
         Form {
@@ -1715,20 +1717,36 @@ struct EngineView: View {
             ForEach(EnginePart.allCases) { part in ImprovementSection(part: part, model: model) }
 
             Section {
-                Toggle("Run CrossOver's games as games", isOn: Binding(get: { model.settings.gameMode },
-                                                                        set: { model.setGameMode($0) }))
-                    .help("macOS turns Game Mode on for a game in full screen whose app says it is a game. A game in "
-                          + "CrossOver runs from a copy of Wine that does not say so; with this on, it runs from one "
-                          + "that does, kept in MacGameFix's folder. CrossOver itself is not changed, and turning "
-                          + "this off takes it all away.")
+                LabeledContent("Enable Game Mode integration") {
+                    HStack(spacing: 12) {
+                        Button("Exclude Games…") { excludingGameModeGames = true }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy || !model.settings.gameMode)
+                        Toggle("Enable Game Mode integration", isOn: Binding(
+                            get: { model.settings.gameMode }, set: { model.setGameMode($0) }))
+                            .labelsHidden().toggleStyle(.switch).disabled(model.busy)
+                    }
+                }
+                .help("Makes recognized CrossOver games eligible for automatic Game Mode. All are included unless excluded. This does not change the system-wide Game Mode policy.")
                 if model.settings.gameMode && !model.gameModeLine.isEmpty {
                     Text(model.gameModeLine).font(.caption).foregroundStyle(.secondary)
+                }
+                LabeledContent("Current status") {
+                    Text(model.gameModeStatus.activity)
+                        .help("System-wide Game Mode activity reported by macOS; not the CrossOver setup switch.")
+                }
+                LabeledContent("Enablement policy") {
+                    Text(model.gameModeStatus.policy)
+                        .help("Automatic lets macOS decide. Forced On and Forced Off are system-wide policy overrides.")
+                }
+                if let detail = model.gameModeStatus.detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
                 ImprovementHeader(symbol: "speedometer", title: "Game Mode",
                                   summary: "macOS gives a full-screen game the CPU, the GPU and twice the Bluetooth bandwidth.")
             } footer: {
-                Text("Play in full screen: the green button, or Control-Command-F. Changes nothing in CrossOver.")
+                Text("All recognized games are included unless excluded. Play in macOS full screen. Exclusions remove only MacGameFix’s eligibility setup, not system-wide Game Mode. Status refreshes every 5 seconds; switching to this app can make it report Off.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -1820,6 +1838,17 @@ struct EngineView: View {
             model.refreshFans()
             // With the option on the window does it too, for whoever keeps the menu bar item off.
             model.refreshShaders(keep: model.settings.shaderCache)
+        }
+        .task {
+            while !Task.isCancelled {
+                let status = await Task.detached(priority: .utility) { GameMode.readPolicyStatus() }.value
+                guard !Task.isCancelled else { break }
+                model.gameModeStatus = status
+                do { try await Task.sleep(for: .seconds(5)) } catch { break }
+            }
+        }
+        .sheet(isPresented: $excludingGameModeGames) {
+            GameModeExclusionsSheet(games: model.libraryEntries)
         }
     }
 }

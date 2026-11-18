@@ -337,7 +337,7 @@ the Wisps, gets the other half of it: places already seen stop hitching again.
 macOS turns Game Mode on for a game in front, in full screen, whose app says it
 is a game. A game in CrossOver never is one: CrossOver's Wine starts each game
 again from a link named after its exe, in a temporary folder and in no app. With
-**Settings › Game Mode for CrossOver's games** on, MacGameFix keeps a small app
+**Improvements › Game Mode › Enable Game Mode integration** on, MacGameFix keeps a small app
 that says it is a game for each enabled CrossOver release (26.1, 26.3,
 Preview 20261006, Preview 20261015 and Preview 20261111 [27.0.0.41303]), holding a copy of
 that CrossOver's Wine loader, and points each game's link at it. CrossOver
@@ -353,12 +353,36 @@ Play in full screen: the green button, or Control-Command-F. Measured on
 - In CrossOver Preview's Steam bottle, Spider-Man 2 and F1 23 in full screen
   turned Game Mode on by themselves, and their haptics lost none.
 
-The links are made for the exes MacGameFix finds in the libraries of each
-bottle's Steam and in each bottle's Program Files; a game elsewhere is not
-covered. A library only the Mac's own Steam lists is NotProton's, and is left
-out: NotProton runs its games from a bundle of its own. Game Feel's
-options are read when the bottle starts, so in CrossOver change them before you
-open Steam there (engine/README.md, "The options").
+All recognized CrossOver games are included by default. **Exclude Games…** beside
+the integration switch saves persistent per-installation exclusions; checked
+games are opted out. **Include All** clears them. Preferences survive switching
+the integration off and on. Save reconciles MacGameFix's owned links for the next
+launch; it never changes `gamepolicyctl` policy or forcibly disables native Game
+Mode. Another launcher may still make the game eligible.
+
+CrossOver's temporary loader links are shared by executable basename. Exclusions
+are stored by unique game/installation path, but excluding a name also removes
+MacGameFix's link for other games with that same name. The dialog explains this
+limitation. Fully independent routing would require a bottle/path-aware Wine
+loader mechanism, not just distinct bundle identifiers.
+
+Runtime coverage is separate from the shortcut-only game list. Each CrossOver
+shortcut supplies its target and game installation directory; Steam manifests
+inside CrossOver bottles supply additional known installation roots. Game Mode
+prepares the valid Windows executables inside those roots at any depth, including
+`Binaries/Win64/*-Shipping.exe` children, before the next launch. This does not add
+executables to Games, Game Feel, or Report, and does not scan entire bottles.
+Directory timestamps invalidate the runtime cache; it also expires after thirty
+minutes. Wine services and Steam client executables are excluded. Libraries only
+listed by native Steam/NotProton are left to NotProton's own loader bundles.
+
+A prepared link is not proof that macOS has activated Game Mode. Native fullscreen
+and correct runtime app identity are still required. This fixes executable
+coverage; it does not establish the cause of the first/second shortcut-launch
+behavior reported in issue #59.
+
+Game Feel's options are read when the bottle starts, so in CrossOver change them
+before you open Steam there (engine/README.md, "The options").
 
 ## The games
 
@@ -1276,6 +1300,7 @@ use one game per bottle. **Launch** runs the original shortcut wrapper in its or
 without asking for a CrossOver installation or bottle. Duplicate executable names are excluded from the
 audio fallback map, but bottle profile selection uses the exact saved identity.
 
-With Game Mode enabled, shortcut targets supply executable names for its
-CrossOver loader bundles. This still requires a supported CrossOver build and a
-full-screen game. Non-Steam launch support currently uses CrossOver bottles.
+With Game Mode enabled, shortcut targets anchor internal runtime discovery for
+its CrossOver loader bundles, including real shipping children. The UI remains
+shortcut-only. This still requires a supported CrossOver build and a full-screen
+game. Non-Steam launch support currently uses CrossOver bottles.
