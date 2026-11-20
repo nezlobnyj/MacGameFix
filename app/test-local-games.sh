@@ -7,7 +7,7 @@ trap 'rm -rf "$TEST_DIR"' EXIT
 export MACGAMEFIX_HOME="$TEST_DIR/home"
 mkdir -p "$MACGAMEFIX_HOME"
 sed '/^@main$/d' "$HERE/MacGameFix.swift" > "$TEST_DIR/MacGameFix.swift"
-swiftc "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/AWDL.swift" "$HERE/Fans.swift" "$HERE/FansGamesSheet.swift" "$HERE/GameMode.swift" "$HERE/GameModeExclusionsSheet.swift" "$HERE/Pad.swift" \
+swiftc "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/ShaderCache.swift" "$HERE/AWDL.swift" "$HERE/Fans.swift" "$HERE/FansGamesSheet.swift" "$HERE/GameMode.swift" "$HERE/GameModeExclusionsSheet.swift" "$HERE/Pad.swift" \
   "$HERE/PadTester.swift" "$HERE/Probe.swift" "$HERE/Automation.swift" "$HERE/AppUpdate.swift" "$HERE/MenuBar.swift" \
   "$HERE/Instructions.swift" "$TEST_DIR/MacGameFix.swift" "$HERE/tests/LocalGames.swift" \
   -parse-as-library -o "$TEST_DIR/tests" -target arm64-apple-macos14.0 \
