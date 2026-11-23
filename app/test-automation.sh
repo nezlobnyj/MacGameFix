@@ -594,7 +594,7 @@ pe "$PG/ProbeGame/Binaries/Win64/ProbeGame-Win64-Shipping.exe" \
   d3d12.dll,dxgi.dll,XINPUT1_4.dll,mfplat.dll,api-ms-win-core-synch-l1-2-0.dll hid.dll
 printf '\x1a\x45\xdf\xa3....webm....V_VP9....' > "$PG/Content/Movies/intro.webm"
 printf '\x30\x26\xb2\x75\x8e\x66\xcf\x11....WMV3....' > "$PG/Content/Movies/old.wmv"
-HOST_NAME="$(hostname -s)"
+HOST_NAME="$(hostname | sed 's/\.local$//')"
 printf 'LogInit: Computer: %s\nLogInit: Base directory: Z:%s/Library\nPROBE LAST LINE\n' \
   "$(printf '%s' "$HOST_NAME" | tr '[:lower:]' '[:upper:]')" "$MACGAMEFIX_HOME" \
   > "$PFX/drive_c/users/steamuser/AppData/Local/ProbeGame/Saved/Logs/ProbeGame.log"
