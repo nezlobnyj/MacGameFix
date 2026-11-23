@@ -223,7 +223,8 @@ mkdir -p "$MACOS" "$RES" "$CACHE"
 echo "==> compiling"
 SWIFT_FLAGS=()
 [ "${MACGAMEFIX_DEBUG:-0}" = 1 ] && SWIFT_FLAGS+=(-D DEBUG)
-swiftc "${SWIFT_FLAGS[@]}" "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/GameMode.swift" "$HERE/GameModeExclusionsSheet.swift" "$HERE/ShaderCache.swift" "$HERE/AWDL.swift" "$HERE/Fans.swift" "$HERE/FansGamesSheet.swift" "$HERE/Pad.swift" "$HERE/PadTester.swift" "$HERE/Probe.swift" "$HERE/Automation.swift" "$HERE/AppUpdate.swift" "$HERE/MenuBar.swift" "$HERE/Instructions.swift" "$HERE/MacGameFix.swift" -O -parse-as-library \
+. "$HERE/swift-sources.sh"
+swiftc ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} "${MGF_SWIFT_SOURCES[@]}" -O -parse-as-library \
   -o "$MACOS/MacGameFix" \
   -framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications -framework GameController \
   -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
@@ -232,27 +233,30 @@ swiftc "${SWIFT_FLAGS[@]}" "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/GameMo
 
 # The fan helper (Fans.swift, fans/mgf-fans.c): Apple silicon's SMC keys, so arm64 only. It is
 # signed here, before the app, like every Mach-O the app carries.
+sign_helper() {
+  local binary="$1" identifier="$2"
+  local flags=(--force --options runtime --identifier "$identifier")
+  if [ "$SIGN_ID" != - ]; then
+    flags+=(--timestamp)
+  fi
+  codesign "${flags[@]}" --sign "$SIGN_ID" "$binary"
+}
+
 echo "==> AWDL helper"
 mkdir -p "$RES/awdl"
 clang -fobjc-arc -O2 -Wall -Wextra -arch arm64 -mmacosx-version-min=14.0 \
   "$HERE/awdl/mgf-awdl.m" -framework Foundation -framework Security -framework SystemConfiguration \
   -o "$RES/awdl/io.github.macgamefix.awdl"
-if [ "$SIGN_ID" != - ]; then
-  codesign --force --options runtime --timestamp --identifier io.github.macgamefix.awdl \
-    --sign "$SIGN_ID" "$RES/awdl/io.github.macgamefix.awdl"
-else
-  codesign --force --options runtime --identifier io.github.macgamefix.awdl \
-    --sign - "$RES/awdl/io.github.macgamefix.awdl"
-fi
+sign_helper "$RES/awdl/io.github.macgamefix.awdl" io.github.macgamefix.awdl
 cp "$HERE/awdl/NOTICE.md" "$RES/awdl/NOTICE.md"
 
 echo "==> fan helper"
 mkdir -p "$RES/fans"
 clang -O2 -Wall -Wextra -arch arm64 -mmacosx-version-min=14.0 -o "$RES/fans/io.github.macgamefix.fans" \
   "$HERE/fans/mgf-fans.c" -framework IOKit
+# Ad-hoc fan builds use the linker signature.
 if [ "$SIGN_ID" != - ]; then
-  codesign --force --options runtime --timestamp --identifier io.github.macgamefix.fans \
-    --sign "$SIGN_ID" "$RES/fans/io.github.macgamefix.fans"
+  sign_helper "$RES/fans/io.github.macgamefix.fans" io.github.macgamefix.fans
 fi
 
 echo "==> Info.plist"

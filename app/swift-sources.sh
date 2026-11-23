@@ -1,0 +1,19 @@
+# Shared Swift sources. Callers set HERE to the app directory before sourcing.
+MGF_SWIFT_SOURCES=(
+  "$HERE/Core.swift"
+  "$HERE/Engine.swift"
+  "$HERE/GameMode.swift"
+  "$HERE/GameModeExclusionsSheet.swift"
+  "$HERE/ShaderCache.swift"
+  "$HERE/AWDL.swift"
+  "$HERE/Fans.swift"
+  "$HERE/FansGamesSheet.swift"
+  "$HERE/Pad.swift"
+  "$HERE/PadTester.swift"
+  "$HERE/Probe.swift"
+  "$HERE/Automation.swift"
+  "$HERE/AppUpdate.swift"
+  "$HERE/MenuBar.swift"
+  "$HERE/Instructions.swift"
+  "$HERE/MacGameFix.swift"
+)
