@@ -750,7 +750,7 @@ enum Agent {
             }
         }
         // A game installed since, a CrossOver updated, or a temporary folder macOS emptied.
-        if settings.gameMode { (await GameMode.keepAsync()).forEach { print($0) } }
+        if settings.gameMode { (await GameMode.keepAsync(ifEnabled: true)).forEach { print($0) } }
         // A game that was closed since the last look: its four cache files are made the same.
         if settings.shaderCache { ShaderCache.keepAll().forEach { print($0) } }
         // What the Wine modules saw each game do, kept before a restart empties /tmp.

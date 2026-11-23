@@ -476,11 +476,18 @@ enum GameMode {
     }
 
     @discardableResult
-    static func keepAsync(shortcuts: [InstalledGame]? = nil) async -> [String] {
+    static func keepAsync(shortcuts: [InstalledGame]? = nil, ifEnabled: Bool = false) async -> [String] {
         guard let lock = try? await InstallLock.acquire() else {
             return ["Game Mode: could not acquire installer lock; existing links left unchanged."]
         }
         defer { lock.release() }
+        if ifEnabled {
+            do {
+                guard try AutoSettings.read().gameMode else { return [] }
+            } catch {
+                return ["Game Mode: could not read settings: \(error.localizedDescription)"]
+            }
+        }
         return keepUnlocked(shortcuts: shortcuts)
     }
 

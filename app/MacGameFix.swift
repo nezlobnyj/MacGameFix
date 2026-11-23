@@ -62,7 +62,8 @@ final class Model: ObservableObject {
 
     @Published var games: [Game] = []
     @Published var catalogVersion = 0
-    @Published var settings = AutoSettings.load()
+    @Published var settings = AutoSettings()
+    @Published private(set) var settingsReady = false
     /// Which CrossOvers Game Mode covers, or why none (GameMode.swift).
     @Published var gameModeLine = ""
     @Published var gameModeStatus = GameMode.PolicyStatus()
@@ -162,7 +163,18 @@ final class Model: ObservableObject {
         return task
     }
 
-    init() {
+    init(startServices: Bool = true) {
+        guard startServices else { return }
+        Task {
+            do { settings = try await AutoSettings.loadAsync() }
+            catch { settingsError = "Settings could not be read: \(error.localizedDescription)" }
+            startWindowServices()
+            settingsReady = true
+            scan()
+        }
+    }
+
+    private func startWindowServices() {
         AWDL.start()
         loadCatalog()
         refreshEvents()
@@ -199,7 +211,7 @@ final class Model: ObservableObject {
     func loadCatalog() {
         let (dir, manifest) = Catalog.active()
         resources = dir
-        games = Catalog.games(in: dir)
+        games = Catalog.games(in: dir, testing: settings.testingFixes)
         let modules = Catalog.active(.modules)
         modulesDir = modules.dir
         engineBuilds = Engine.builds(in: modules.dir)
@@ -208,7 +220,13 @@ final class Model: ObservableObject {
     }
 
     func refreshEvents() {
-        let state = AgentState.load()
+        Task {
+            do { showEvents(try await AgentState.loadAsync()) }
+            catch { settingsError = "Agent state could not be read: \(error.localizedDescription)" }
+        }
+    }
+
+    private func showEvents(_ state: AgentState) {
         events = state.events.reversed()
         keptLines = KeptLine.all(settings: settings, state: state)
         // One line for everything, as the menu bar has it; a line of this window's own
@@ -512,21 +530,23 @@ final class Model: ObservableObject {
     /// already found (its address is not kept), and at once when the user asks.
     func lookForApp(force: Bool = false) {
         guard force || settings.appUpdates else { return }
-        let state = AgentState.load()
-        // The MacGameFix that was waiting is this one now: it is no longer news.
-        if !state.availableApp.isEmpty, state.waitingApp == nil {
-            Task {
-                do { try await AgentState.updateAsync { $0.note(app: nil, at: $0.lastAppCheck) } }
-                catch { settingsError = error.localizedDescription }
-            }
-        }
-        guard force || state.waitingApp != nil
-                || Date().timeIntervalSince(state.lastAppCheck) > settings.updateEvery else { return }
         Task {
-            await askForApp(force: force)
-            // On Automatic a new MacGameFix is downloaded and checked as it is found; it
-            // takes this one's place only when the user chooses Relaunch.
-            if updateMode == .automatic, appOffer != nil, appCannot == nil, appReady == nil { downloadApp() }
+            do {
+                let state = try await AgentState.loadAsync()
+                guard force || settings.appUpdates else { return }
+                // The MacGameFix that was waiting is this one now.
+                if !state.availableApp.isEmpty, state.waitingApp == nil {
+                    try await AgentState.updateAsync { current in
+                        if current.waitingApp == nil { current.note(app: nil, at: current.lastAppCheck) }
+                    }
+                }
+                guard force || state.waitingApp != nil
+                        || Date().timeIntervalSince(state.lastAppCheck) > settings.updateEvery else { return }
+                await askForApp(force: force)
+                if updateMode == .automatic, appOffer != nil, appCannot == nil, appReady == nil { downloadApp() }
+            } catch {
+                settingsError = "Agent state could not be accessed: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -830,7 +850,7 @@ extension Model {
     func setEngineOn(_ row: EngineRow, _ on: Bool) {
         if on, row.target.app != nil, !confirmApp([row]) { objectWillChange.send(); return }
         mutateSettings({ $0.setKept(row.part, row.target.key, on) }) {
-            self.engineBatch([row], install: on)
+            await self.runEngineBatch([row], install: on)
         }
     }
 
@@ -858,7 +878,7 @@ extension Model {
         mutateSettings({ settings in
             for row in rows { settings.setKept(row.part, row.target.key, on) }
         }) {
-            self.engineBatch(rows, install: on)
+            await self.runEngineBatch(rows, install: on)
         }
     }
 
@@ -922,6 +942,10 @@ extension Model {
 
     /// Installs into, or removes from, each of these CrossOver installs in turn.
     func engineBatch(_ rows: [EngineRow], install: Bool) {
+        Task { await runEngineBatch(rows, install: install) }
+    }
+
+    private func runEngineBatch(_ rows: [EngineRow], install: Bool) async {
         guard !busy, !rows.isEmpty else { return }
         let allowed = allowedToChange(rows)
         let refused = Array(Set(rows.filter { row in !allowed.contains { $0.id == row.id } }.map(\.target.name))).sorted()
@@ -930,28 +954,26 @@ extension Model {
         guard !allowed.isEmpty else { status = needs.trimmingCharacters(in: .whitespaces); return }
         let rows = allowed
         busy = true
-        Task {
-            var failed = 0
-            for (n, row) in rows.enumerated() {
-                status = "\(install ? "Installing \(row.part.title) into" : "Removing \(row.part.title) from") \(row.target.name)"
-                    + (rows.count > 1 ? " (\(n + 1) of \(rows.count))…" : "…")
-                note(""); note("▸ \(row.part.title) — \(row.target.name) — \(row.target.root.path)")
-                let code = await Engine.run(row.target, part: row.part, catalog: modulesDir, install ? [] : ["--restore"]) { line in
-                    Task { @MainActor in self.note("  " + line) }
-                }
-                await Task.yield()
-                // As with the games, the state asked afterwards is the authority.
-                let state = await Engine.status(row.target, part: row.part, catalog: modulesDir)
-                let took = install ? state == .installed : state == .absent
-                if let i = engineRows.firstIndex(where: { $0.id == row.id }) {
-                    engineRows[i].state = state
-                    engineRows[i].outcome = code == 0 && took ? nil : "Failed — see the log in Settings"
-                }
-                if code != 0 || !took { failed += 1 }
+        var failed = 0
+        for (n, row) in rows.enumerated() {
+            status = "\(install ? "Installing \(row.part.title) into" : "Removing \(row.part.title) from") \(row.target.name)"
+                + (rows.count > 1 ? " (\(n + 1) of \(rows.count))…" : "…")
+            note(""); note("▸ \(row.part.title) — \(row.target.name) — \(row.target.root.path)")
+            let code = await Engine.run(row.target, part: row.part, catalog: modulesDir, install ? [] : ["--restore"]) { line in
+                Task { @MainActor in self.note("  " + line) }
             }
-            busy = false
-            status = (failed == 0 ? "Done." : "\(failed) of \(rows.count) need attention — see the log in Settings.") + needs
+            await Task.yield()
+            // As with the games, the state asked afterwards is the authority.
+            let state = await Engine.status(row.target, part: row.part, catalog: modulesDir)
+            let took = install ? state == .installed : state == .absent
+            if let i = engineRows.firstIndex(where: { $0.id == row.id }) {
+                engineRows[i].state = state
+                engineRows[i].outcome = code == 0 && took ? nil : "Failed — see the log in Settings"
+            }
+            if code != 0 || !took { failed += 1 }
         }
+        busy = false
+        status = (failed == 0 ? "Done." : "\(failed) of \(rows.count) need attention — see the log in Settings.") + needs
     }
 
     // MARK: The controllers
@@ -972,7 +994,7 @@ extension Model {
         if !install && (isKept(hit) || settingsTask != nil) {
             mutateSettings({ $0.kept.removeAll { $0.key == hit.key } }) {
                 self.refreshEvents()
-                self.apply(install: false, reinstall: reinstall, keep: keep)
+                self.apply(install: false, reinstall: reinstall, keep: keep, only: [hit])
             }
             return
         }
@@ -1354,7 +1376,7 @@ struct ContentView: View {
         .frame(minWidth: 720, minHeight: 460)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { windowSize = $0 }
         .environment(\.windowSize, windowSize)
-        .onAppear { model.scan() }
+        .disabled(!model.settingsReady)
         .alert("Settings Error", isPresented: Binding(
             get: { model.settingsError != nil },
             set: { if !$0 { model.settingsError = nil } }
