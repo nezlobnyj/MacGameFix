@@ -61,9 +61,22 @@ enum AppUpdate {
 
     /// A downloaded app that passed every check, waiting to take this one's place.
     struct Ready {
+        final class Cleanup: @unchecked Sendable {
+            let staging: URL
+            init(_ staging: URL) { self.staging = staging }
+            deinit { try? FileManager.default.removeItem(at: staging) }
+        }
         let version: String
         let app: URL
         let staging: URL
+        private let cleanup: Cleanup
+
+        init(version: String, app: URL, staging: URL) {
+            self.version = version
+            self.app = app
+            self.staging = staging
+            self.cleanup = Cleanup(staging)
+        }
     }
 
     enum Failure: LocalizedError {
@@ -179,15 +192,29 @@ enum AppUpdate {
         throw Updater.Failure.missing("an answer from the service")
     }
 
+    private static func allowedDownload(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        #if DEBUG
+        return scheme == "https" || scheme == "file"
+        #else
+        return scheme == "https"
+        #endif
+    }
+
+    static func allowedPage(_ url: URL?) -> URL? {
+        guard let url, url.scheme?.lowercased() == "https" else { return nil }
+        return url
+    }
+
     /// The newer MacGameFix there is, or nil when this one is the latest. The service
     /// is asked first and what it says is taken; GitHub is asked only when it gives no
     /// answer that can be read, or names a download over anything but HTTPS.
     static func check(current: String = Catalog.appVersion) async throws -> Offer? {
         if saved != nil || service != nil, let row = try? await latestRow(),
-           ["https", "file"].contains(row.downloadUrl.scheme ?? "") {
+           allowedDownload(row.downloadUrl) {
             guard Catalog.versionLess(current, row.version) else { return nil }
-            return Offer(version: row.version, zip: row.downloadUrl, sha256: row.sha256?.lowercased(), page: row.releaseUrl,
-                         notes: row.notes)
+            return Offer(version: row.version, zip: row.downloadUrl, sha256: row.sha256?.lowercased(),
+                         page: allowedPage(row.releaseUrl), notes: row.notes)
         }
         return try await checkGitHub(current: current)
     }
@@ -200,10 +227,14 @@ enum AppUpdate {
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         guard Catalog.versionLess(current, version) else { return nil }
         let name = "MacGameFix-\(version).zip"
-        guard let zip = release.assets.first(where: { $0.name == name }) else { return nil }
+        guard let zip = release.assets.first(where: { $0.name == name }),
+              allowedDownload(zip.browser_download_url) else { return nil }
+        let sha256File = release.assets.first {
+            $0.name == name + ".sha256" && allowedDownload($0.browser_download_url)
+        }?.browser_download_url
         return Offer(version: version, zip: zip.browser_download_url,
-                     sha256File: release.assets.first { $0.name == name + ".sha256" }?.browser_download_url,
-                     page: release.html_url, notes: release.body)
+                     sha256File: sha256File,
+                     page: allowedPage(release.html_url), notes: release.body)
     }
 
     /// Why this copy cannot put another in its own place, or nil when it can. It is
@@ -344,6 +375,7 @@ enum AppUpdate {
     /// window opens once this process is gone, so the two never run together.
     @MainActor
     static func relaunch(_ app: URL = Bundle.main.bundleURL) {
+        AppLifetime.relaunching = true
         if LaunchAgent.enabled {
             try? LaunchAgent.enable(executable: app.appendingPathComponent("Contents/MacOS/MacGameFix").path)
         }

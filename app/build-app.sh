@@ -221,7 +221,9 @@ rm -rf "$APP"
 mkdir -p "$MACOS" "$RES" "$CACHE"
 
 echo "==> compiling"
-swiftc "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/GameMode.swift" "$HERE/GameModeExclusionsSheet.swift" "$HERE/ShaderCache.swift" "$HERE/AWDL.swift" "$HERE/Fans.swift" "$HERE/FansGamesSheet.swift" "$HERE/Pad.swift" "$HERE/PadTester.swift" "$HERE/Probe.swift" "$HERE/Automation.swift" "$HERE/AppUpdate.swift" "$HERE/MenuBar.swift" "$HERE/Instructions.swift" "$HERE/MacGameFix.swift" -O -parse-as-library \
+SWIFT_FLAGS=()
+[ "${MACGAMEFIX_DEBUG:-0}" = 1 ] && SWIFT_FLAGS+=(-D DEBUG)
+swiftc "${SWIFT_FLAGS[@]}" "$HERE/Core.swift" "$HERE/Engine.swift" "$HERE/GameMode.swift" "$HERE/GameModeExclusionsSheet.swift" "$HERE/ShaderCache.swift" "$HERE/AWDL.swift" "$HERE/Fans.swift" "$HERE/FansGamesSheet.swift" "$HERE/Pad.swift" "$HERE/PadTester.swift" "$HERE/Probe.swift" "$HERE/Automation.swift" "$HERE/AppUpdate.swift" "$HERE/MenuBar.swift" "$HERE/Instructions.swift" "$HERE/MacGameFix.swift" -O -parse-as-library \
   -o "$MACOS/MacGameFix" \
   -framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications -framework GameController \
   -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
@@ -235,8 +237,13 @@ mkdir -p "$RES/awdl"
 clang -fobjc-arc -O2 -Wall -Wextra -arch arm64 -mmacosx-version-min=14.0 \
   "$HERE/awdl/mgf-awdl.m" -framework Foundation -framework Security -framework SystemConfiguration \
   -o "$RES/awdl/io.github.macgamefix.awdl"
-codesign --force --options runtime --identifier io.github.macgamefix.awdl \
-  --sign "$SIGN_ID" "$RES/awdl/io.github.macgamefix.awdl"
+if [ "$SIGN_ID" != - ]; then
+  codesign --force --options runtime --timestamp --identifier io.github.macgamefix.awdl \
+    --sign "$SIGN_ID" "$RES/awdl/io.github.macgamefix.awdl"
+else
+  codesign --force --options runtime --identifier io.github.macgamefix.awdl \
+    --sign - "$RES/awdl/io.github.macgamefix.awdl"
+fi
 cp "$HERE/awdl/NOTICE.md" "$RES/awdl/NOTICE.md"
 
 echo "==> fan helper"

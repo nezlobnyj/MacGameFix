@@ -24,6 +24,157 @@ import Foundation
 import IOKit
 import UserNotifications
 
+// MARK: - Inter-process file locking & atomic writes
+
+enum FileLock {
+    enum Failure: LocalizedError {
+        case directory(String, Int32)
+        case open(String, Int32)
+        case lock(String, Int32)
+        case io(String, Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .directory(let path, let err):
+                return "Could not prepare directory for \(path): \(String(cString: strerror(err)))"
+            case .open(let path, let err):
+                return "Could not open \(path): \(String(cString: strerror(err)))"
+            case .lock(let path, let err):
+                return "Could not acquire lock \(path): \(String(cString: strerror(err)))"
+            case .io(let path, let err):
+                return "I/O failure writing \(path): \(String(cString: strerror(err)))"
+            }
+        }
+    }
+
+    private static let ioQueue = DispatchQueue(label: "io.github.macgamefix.file-lock",
+                                               qos: .userInitiated,
+                                               attributes: .concurrent)
+    private static let tableLock = NSLock()
+    private static var locks: [String: NSLock] = [:]
+
+    private static func mutex(for path: String) -> NSLock {
+        tableLock.lock()
+        defer { tableLock.unlock() }
+        if let existing = locks[path] { return existing }
+        let created = NSLock()
+        locks[path] = created
+        return created
+    }
+
+    static func lockFile(for target: URL) -> URL {
+        target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).lock")
+    }
+
+    private static func acquireLockFD(at lockPath: URL) throws -> Int32 {
+        do {
+            try FileManager.default.createDirectory(at: lockPath.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+        } catch {
+            throw Failure.directory(lockPath.path, errno != 0 ? errno : EIO)
+        }
+        let fd = open(lockPath.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw Failure.open(lockPath.path, errno)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let err = errno
+            close(fd)
+            throw Failure.lock(lockPath.path, err)
+        }
+        return fd
+    }
+
+    /// Acquires both an in-process mutex and an inter-process `flock(LOCK_EX)` on a dedicated
+    /// `.lock` sibling file. Throws immediately if directory creation, `open()`, or `flock()` fails;
+    /// never silently proceeds unlocked.
+    static func withExclusiveLock<T>(for target: URL, lockURL: URL? = nil, _ body: () throws -> T) throws -> T {
+        let lockPath = (lockURL ?? lockFile(for: target)).standardizedFileURL
+        let m = mutex(for: lockPath.path)
+        m.lock()
+        defer { m.unlock() }
+        let fd: Int32 = try ioQueue.sync {
+            try acquireLockFD(at: lockPath)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try body()
+    }
+
+    /// Asynchronous variant that waits on `flock(LOCK_EX)` on a dedicated GCD queue so callers
+    /// never block Swift's cooperative thread pool.
+    static func withExclusiveLockAsync<T>(for target: URL, lockURL: URL? = nil,
+                                          _ body: @Sendable @escaping () throws -> T) async throws -> T {
+        let lockPath = (lockURL ?? lockFile(for: target)).standardizedFileURL
+        return try await withCheckedThrowingContinuation { cont in
+            ioQueue.async {
+                cont.resume(with: Result {
+                    let m = mutex(for: lockPath.path)
+                    m.lock()
+                    defer { m.unlock() }
+                    let fd = try acquireLockFD(at: lockPath)
+                    defer {
+                        _ = flock(fd, LOCK_UN)
+                        close(fd)
+                    }
+                    return try body()
+                })
+            }
+        }
+    }
+
+    /// Atomically replaces `target` via a unique sibling temp file (`O_EXCL | O_NOFOLLOW`),
+    /// `fchmod`, `fsync`, and POSIX `rename(2)`.
+    static func atomicWrite(_ data: Data, to target: URL, mode: mode_t = 0o600) throws {
+        let parent = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let temp = parent.appendingPathComponent(".\(target.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+        guard fd >= 0 else {
+            throw Failure.open(temp.path, errno)
+        }
+        var cleanup = true
+        defer { if cleanup { _ = unlink(temp.path) } }
+
+        let wrote = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return data.isEmpty }
+            var offset = 0
+            while offset < data.count {
+                let n = write(fd, base.advanced(by: offset), data.count - offset)
+                if n > 0 { offset += n }
+                else if n < 0 && errno == EINTR { continue }
+                else { return false }
+            }
+            return true
+        }
+        let writeErr = errno
+        guard wrote else {
+            close(fd)
+            throw Failure.io(temp.path, writeErr != 0 ? writeErr : EIO)
+        }
+        if fchmod(fd, mode) != 0 {
+            let err = errno
+            close(fd)
+            throw Failure.io(temp.path, err)
+        }
+        if fsync(fd) != 0 {
+            let err = errno
+            close(fd)
+            throw Failure.io(temp.path, err)
+        }
+        if close(fd) != 0 {
+            throw Failure.io(temp.path, errno)
+        }
+        if rename(temp.path, target.path) != 0 {
+            throw Failure.io(target.path, errno)
+        }
+        cleanup = false
+    }
+}
+
 // MARK: - Settings the app writes and the agent reads
 
 struct KeptGame: Codable, Hashable {
@@ -171,15 +322,57 @@ struct AutoSettings: Codable {
         }
     }
 
-    static func load() -> AutoSettings {
+    private static func loadUnlocked() -> AutoSettings {
         guard let data = try? Data(contentsOf: Paths.settings),
               let s = try? JSONDecoder().decode(AutoSettings.self, from: data) else { return AutoSettings() }
         return s
     }
 
+    private func saveUnlocked() throws {
+        let data = try JSONEncoder().encode(self)
+        try FileLock.atomicWrite(data, to: Paths.settings)
+    }
+
+    static func load() -> AutoSettings {
+        (try? FileLock.withExclusiveLock(for: Paths.settings) { loadUnlocked() }) ?? AutoSettings()
+    }
+
+    static func loadAsync() async -> AutoSettings {
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) { loadUnlocked() }) ?? AutoSettings()
+    }
+
+    @discardableResult
+    static func update(_ mutate: (inout AutoSettings) -> Void) -> AutoSettings {
+        (try? FileLock.withExclusiveLock(for: Paths.settings) {
+            var current = loadUnlocked()
+            mutate(&current)
+            try current.saveUnlocked()
+            return current
+        }) ?? {
+            var fallback = AutoSettings()
+            mutate(&fallback)
+            return fallback
+        }()
+    }
+
+    @discardableResult
+    static func updateAsync(_ mutate: @Sendable @escaping (inout AutoSettings) -> Void) async -> AutoSettings {
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) {
+            var current = loadUnlocked()
+            mutate(&current)
+            try current.saveUnlocked()
+            return current
+        }) ?? {
+            var fallback = AutoSettings()
+            mutate(&fallback)
+            return fallback
+        }()
+    }
+
     func save() {
-        try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(self) { try? data.write(to: Paths.settings, options: .atomic) }
+        _ = try? FileLock.withExclusiveLock(for: Paths.settings) {
+            try saveUnlocked()
+        }
     }
 }
 
@@ -330,15 +523,57 @@ struct AgentState: Codable {
         kind == .fixes ? \.availableNotes : \.availableModulesNotes
     }
 
-    static func load() -> AgentState {
+    private static func loadUnlocked() -> AgentState {
         guard let data = try? Data(contentsOf: Paths.state),
               let s = try? JSONDecoder().decode(AgentState.self, from: data) else { return AgentState() }
         return s
     }
 
+    private func saveUnlocked() throws {
+        let data = try JSONEncoder().encode(self)
+        try FileLock.atomicWrite(data, to: Paths.state)
+    }
+
+    static func load() -> AgentState {
+        (try? FileLock.withExclusiveLock(for: Paths.state) { loadUnlocked() }) ?? AgentState()
+    }
+
+    static func loadAsync() async -> AgentState {
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) { loadUnlocked() }) ?? AgentState()
+    }
+
+    @discardableResult
+    static func update(_ mutate: (inout AgentState) -> Void) -> AgentState {
+        (try? FileLock.withExclusiveLock(for: Paths.state) {
+            var current = loadUnlocked()
+            mutate(&current)
+            try current.saveUnlocked()
+            return current
+        }) ?? {
+            var fallback = AgentState()
+            mutate(&fallback)
+            return fallback
+        }()
+    }
+
+    @discardableResult
+    static func updateAsync(_ mutate: @Sendable @escaping (inout AgentState) -> Void) async -> AgentState {
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) {
+            var current = loadUnlocked()
+            mutate(&current)
+            try current.saveUnlocked()
+            return current
+        }) ?? {
+            var fallback = AgentState()
+            mutate(&fallback)
+            return fallback
+        }()
+    }
+
     func save() {
-        try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(self) { try? data.write(to: Paths.state, options: .atomic) }
+        _ = try? FileLock.withExclusiveLock(for: Paths.state) {
+            try saveUnlocked()
+        }
     }
 
     /// Whether something the agent did asks for a look and came after `seen`:
@@ -364,9 +599,11 @@ enum Agent {
                                       state: inout AgentState, events: inout [AgentEvent]) async {
         guard force || (on && now.timeIntervalSince(state[keyPath: AgentState.checked(kind)]) > every)
         else { return }
-        state[keyPath: AgentState.checked(kind)] = now
         let what = kind == .fixes ? "New fixes" : "New Wine modules"
         if ask && !force {
+            var offeredVersion: Int?
+            var offeredNotes = ""
+            var statusLine = ""
             do {
                 if let (version, notes) = try await Updater.check(kind) {
                     if state[keyPath: AgentState.offered(kind)] != version {
@@ -376,26 +613,35 @@ enum Agent {
                                                      + "menu bar or MacGameFix's Settings." + (brings.isEmpty ? "" : " " + brings),
                                                  failed: false))
                     }
-                    state[keyPath: AgentState.offered(kind)] = version
-                    state[keyPath: AgentState.offeredNotes(kind)] = notes ?? ""
-                    state[keyPath: AgentState.line(kind)] = "\(what) are ready: catalog \(version)."
+                    offeredVersion = version
+                    offeredNotes = notes ?? ""
+                    statusLine = "\(what) are ready: catalog \(version)."
                 } else {
-                    state[keyPath: AgentState.offered(kind)] = 0
-                    state[keyPath: AgentState.offeredNotes(kind)] = ""
-                    state[keyPath: AgentState.line(kind)] =
-                        "The \(kind.noun) are up to date (catalog \(Catalog.active(kind).manifest?.version ?? 0))."
+                    offeredVersion = 0
+                    statusLine = "The \(kind.noun) are up to date (catalog \(Catalog.active(kind).manifest?.version ?? 0))."
                 }
             } catch {
-                state[keyPath: AgentState.line(kind)] = "Update check failed: \(error.localizedDescription)"
+                statusLine = "Update check failed: \(error.localizedDescription)"
+            }
+            let offeredVal = offeredVersion
+            let offeredN = offeredNotes
+            let statusL = statusLine
+            state = await AgentState.updateAsync { current in
+                current[keyPath: AgentState.checked(kind)] = now
+                if let offeredVal {
+                    current[keyPath: AgentState.offered(kind)] = offeredVal
+                    current[keyPath: AgentState.offeredNotes(kind)] = offeredN
+                }
+                current[keyPath: AgentState.line(kind)] = statusL
             }
             return
         }
         let before = Set(Catalog.games(in: Catalog.active().dir).map(\.name))
+        var updatedLine: String?
+        var errorLine: String?
         do {
             let line = try await Updater.update(kind)
-            state[keyPath: AgentState.offered(kind)] = 0
-            state[keyPath: AgentState.offeredNotes(kind)] = ""
-            state[keyPath: AgentState.line(kind)] = line
+            updatedLine = line
             let added = kind == .fixes
                 ? Catalog.games(in: Catalog.active().dir).map(\.name).filter { !before.contains($0) } : []
             // What the catalog taken brings, in its publisher's words, after what is said anyway.
@@ -410,7 +656,19 @@ enum Agent {
                                          failed: false))
             }
         } catch {
-            state[keyPath: AgentState.line(kind)] = "Update check failed: \(error.localizedDescription)"
+            errorLine = "Update check failed: \(error.localizedDescription)"
+        }
+        let uLine = updatedLine
+        let eLine = errorLine
+        state = await AgentState.updateAsync { current in
+            current[keyPath: AgentState.checked(kind)] = now
+            if let uLine {
+                current[keyPath: AgentState.offered(kind)] = 0
+                current[keyPath: AgentState.offeredNotes(kind)] = ""
+                current[keyPath: AgentState.line(kind)] = uLine
+            } else if let eLine {
+                current[keyPath: AgentState.line(kind)] = eLine
+            }
         }
     }
 
@@ -427,10 +685,13 @@ enum Agent {
                                          message: "MacGameFix \(offer.version) is available. Open MacGameFix to update."
                                              + (brings.isEmpty ? "" : " " + brings), failed: false))
             }
-            state.note(app: offer, at: now)
+            state = await AgentState.updateAsync { $0.note(app: offer, at: now) }
         } catch {
-            state.lastAppCheck = now
-            state.lastApp = "Update check failed: \(error.localizedDescription)"
+            let message = "Update check failed: \(error.localizedDescription)"
+            state = await AgentState.updateAsync {
+                $0.lastAppCheck = now
+                $0.lastApp = message
+            }
         }
     }
 
@@ -447,8 +708,11 @@ enum Agent {
                                   state: inout AgentState, now: Date) async -> [AgentEvent] {
         guard version != state.gamesCatalog else { return [] }
         let known = state.fixesKnown.map { Set($0) }
-        state.gamesCatalog = version
-        state.fixesKnown = games.map(\.name)
+        let gameNames = games.map(\.name)
+        state = await AgentState.updateAsync {
+            $0.gamesCatalog = version
+            $0.fixesKnown = gameNames
+        }
         guard let known else { return [] }
         let kept = Set(settings.kept.map(\.key))
         var behind: [String] = [], added: [String] = []
@@ -478,8 +742,8 @@ enum Agent {
     /// Returns what it did, for the log and the tests.
     static func pass(now: Date = Date(), notify: Bool, everything: Bool = false,
                      updateNow: Bool = false, modulesNow: Bool = false, appNow: Bool = false) async -> [AgentEvent] {
-        let settings = AutoSettings.load()
-        var state = AgentState.load()
+        var settings = await AutoSettings.loadAsync()
+        var state = await AgentState.loadAsync()
         var events: [AgentEvent] = []
 
         let every = settings.updateEvery
@@ -489,26 +753,52 @@ enum Agent {
                             ask: settings.modulesAskFirst, every: every, state: &state, events: &events)
         await lookForApp(now: now, force: appNow, on: settings.appUpdates, every: every, state: &state, events: &events)
         var kept = settings
-        events += await Engine.keep(&kept, state: &state, now: now)
-        if kept.modulesKept != settings.modulesKept || kept.rosettaKept != settings.rosettaKept { kept.save() }
+        var engineState = state
+        let initialNoted = engineState.engineNoted
+        events += await Engine.keep(&kept, state: &engineState, now: now)
+        let addedControls = Set(kept.modulesKept).subtracting(settings.modulesKept)
+        let addedRosetta = Set(kept.rosettaKept).subtracting(settings.rosettaKept)
+        if !addedControls.isEmpty || !addedRosetta.isEmpty {
+            settings = await AutoSettings.updateAsync { current in
+                for path in addedControls where !current.declined(.controls, path) && !current.kept(.controls, path) {
+                    current.setKept(.controls, path, true)
+                }
+                for path in addedRosetta where !current.declined(.rosetta, path) && !current.kept(.rosetta, path) {
+                    current.setKept(.rosetta, path, true)
+                }
+            }
+        } else {
+            settings = await AutoSettings.loadAsync()
+        }
+        if engineState.engineSeen != state.engineSeen || engineState.engineNoted != initialNoted {
+            let finalSeen = engineState.engineSeen
+            let finalNoted = engineState.engineNoted
+            state = await AgentState.updateAsync { current in
+                current.engineSeen = finalSeen
+                for k in Set(initialNoted.keys).union(finalNoted.keys) {
+                    if finalNoted[k] != initialNoted[k] {
+                        current.engineNoted[k] = finalNoted[k]
+                    }
+                }
+            }
+        }
         // A game installed since, a CrossOver updated, or a temporary folder macOS emptied.
-        if settings.gameMode { GameMode.keep().forEach { print($0) } }
+        if settings.gameMode { (await GameMode.keepAsync()).forEach { print($0) } }
         // A game that was closed since the last look: its four cache files are made the same.
         if settings.shaderCache { ShaderCache.keepAll().forEach { print($0) } }
         // What the Wine modules saw each game do, kept before a restart empties /tmp.
         if PadStore.exists {
             // Which game each exe is, for the modules in a CrossOver bottle.
             PadExes.keep()
-            var pad = PadStore.load()
             let installed = SteamGames.installed(extra: LocalGames.folders)
-            if pad.absorbLog(names: { Dictionary(installed.map { ($0.appid, $0.name) },
-                                                 uniquingKeysWith: { a, _ in a }) }) { pad.save() }
-            pad.writeConfig(presets: PadPresets.load())
-            _ = LocalBottleProfiles.sync(store: pad, games: installed, bottles: Libraries.bottles())
-            // What the store says of a newly installed game decides its XInput by default.
-            if await pad.learnStore(installed) {
-                pad.save()
+            let nameLookup = Dictionary(installed.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a })
+            if var pad = try? await PadStore.updateAsync({ _ = $0.absorbLog(names: { nameLookup }) }) {
                 pad.writeConfig(presets: PadPresets.load())
+                _ = await LocalBottleProfiles.syncAsync(store: pad, games: installed, bottles: Libraries.bottles())
+                // What the store says of a newly installed game decides its XInput by default.
+                if await pad.learnStore(installed) {
+                    pad.writeConfig(presets: PadPresets.load())
+                }
             }
         }
 
@@ -520,6 +810,7 @@ enum Agent {
             guard let game = games.first(where: { $0.name == kept.name }) else { continue }
             // Installed from the window only: it works for minutes (Game.byHand).
             guard game.byHand == nil else { continue }
+            guard !(game.needsPrefix && kept.prefixes.isEmpty) else { continue }
             let folder = URL(fileURLWithPath: kept.folder)
             guard game.isRooted(at: folder) else { continue }
             var memory = state.games[kept.key] ?? GameMemory()
@@ -597,11 +888,17 @@ enum Agent {
             memory.build = build
             memory.catalog = catalog
             memory.checked = now
-            state.games[kept.key] = memory
+            let gameKey = kept.key
+            let updatedMemory = memory
+            state = await AgentState.updateAsync { $0.games[gameKey] = updatedMemory }
             if let event { events.append(event) }
         }
-        for e in events { state.record(e) }
-        state.save()
+        if !events.isEmpty {
+            let recorded = events
+            _ = await AgentState.updateAsync { current in
+                for e in recorded { current.record(e) }
+            }
+        }
         if notify { for e in events { Notifier.post(e) } }
         return events
     }
@@ -651,24 +948,259 @@ enum Updater {
     }
 
     /// Where the agent looks, and the key it trusts: the latest release and
-    /// Updater.publicKey, unless the tests name a folder and a test key.
+    /// Updater.publicKey, unless a debug build names a folder and a test key.
     static var source: URL? {
+        #if DEBUG
         ProcessInfo.processInfo.environment["MACGAMEFIX_CATALOG_SOURCE"].map { URL(fileURLWithPath: $0) }
+        #else
+        nil
+        #endif
     }
-    static var key: String { ProcessInfo.processInfo.environment["MACGAMEFIX_CATALOG_PUBKEY"] ?? publicKey }
+    static var key: String {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["MACGAMEFIX_CATALOG_PUBKEY"] ?? publicKey
+        #else
+        publicKey
+        #endif
+    }
+
+    private static func validSignature(_ signature: Data, for manifestData: Data, key: String) -> Bool {
+        guard let raw = Data(base64Encoded: key),
+              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
+        else { return false }
+        let decoded = Data(base64Encoded: String(decoding: signature, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)) ?? signature
+        return publicKey.isValidSignature(decoded, for: manifestData)
+    }
+
+    /// Reads a regular file without following symlinks (`O_NOFOLLOW`), failing closed
+    /// on symlinks, non-regular files, oversized payloads, or any I/O error.
+    static func readRegularFileNoFollow(_ url: URL, maxBytes: Int = 128 * 1024 * 1024) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(maxBytes) else { return nil }
+        let total = Int(st.st_size)
+        var data = Data(count: total)
+        var offset = 0
+        let ok = data.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return total == 0 }
+            while offset < total {
+                let n = read(fd, base.advanced(by: offset), total - offset)
+                if n > 0 {
+                    offset += n
+                } else if n == 0 {
+                    return false
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard ok else { return nil }
+        var extra: UInt8 = 0
+        guard read(fd, &extra, 1) == 0 else { return nil }
+        return data
+    }
+
+    /// Writes verified in-memory bytes directly into an ephemeral private directory without following symlinks.
+    private static func writeVerifiedFile(_ data: Data, to url: URL, mode: mode_t) -> Bool {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let ok = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return data.isEmpty }
+            var offset = 0
+            while offset < data.count {
+                let n = write(fd, base.advanced(by: offset), data.count - offset)
+                if n > 0 {
+                    offset += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard ok, fchmod(fd, mode) == 0 else { return false }
+        return true
+    }
+
+    /// Loads and cryptographically verifies a catalog directory (`O_NOFOLLOW` + Ed25519 + SHA-256)
+    /// into memory immediately before reading/executing its contents. Fails closed on any error.
+    static func loadVerifiedCatalog(dir: URL, kind: CatalogKind,
+                                    assetFilter: ((String) -> Bool)? = nil)
+        -> (manifest: CatalogManifest, files: [String: Data])? {
+        let fm = FileManager.default
+        let resolvedDir: URL
+        if dir.lastPathComponent == "current" {
+            let store = kind.store
+            let resolvedStore = store.resolvingSymlinksInPath().standardizedFileURL.path
+            let candidate = dir.resolvingSymlinksInPath().standardizedFileURL
+            if dir.standardizedFileURL.path.hasPrefix(store.standardizedFileURL.path + "/") {
+                guard candidate.path.hasPrefix(resolvedStore + "/") else { return nil }
+            }
+            resolvedDir = candidate
+        } else {
+            var dirSt = stat()
+            guard lstat(dir.path, &dirSt) == 0, (dirSt.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            resolvedDir = dir.standardizedFileURL
+        }
+        var resolvedSt = stat()
+        guard lstat(resolvedDir.path, &resolvedSt) == 0,
+              (resolvedSt.st_mode & S_IFMT) == S_IFDIR else { return nil }
+
+        let manifestFile = "\(kind.stem).json"
+        let sigFile = "\(kind.stem).json.sig"
+        guard let manifestData = readRegularFileNoFollow(resolvedDir.appendingPathComponent(manifestFile)),
+              let manifest = try? JSONDecoder().decode(CatalogManifest.self, from: manifestData) else {
+            return nil
+        }
+        guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else { return nil }
+
+        let isBundled = Bundle.main.resourceURL
+            .map { $0.resolvingSymlinksInPath().standardizedFileURL.path == resolvedDir.path } ?? false
+
+        if !isBundled {
+            guard let sigData = readRegularFileNoFollow(resolvedDir.appendingPathComponent(sigFile), maxBytes: 4096) else {
+                return nil
+            }
+            var verifyKey = publicKey
+            #if DEBUG
+            if let pinned = readRegularFileNoFollow(resolvedDir.appendingPathComponent(".debug-pubkey"), maxBytes: 256) {
+                let text = String(decoding: pinned, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { verifyKey = text }
+            } else if ProcessInfo.processInfo.environment["MACGAMEFIX_CATALOG_PUBKEY"] != nil {
+                verifyKey = key
+            }
+            #endif
+            guard validSignature(sigData, for: manifestData, key: verifyKey) else { return nil }
+
+            var allowed = Set(manifest.files.keys).union([manifestFile, sigFile])
+            #if DEBUG
+            allowed.insert(".debug-pubkey")
+            #endif
+            guard let present = try? fm.contentsOfDirectory(atPath: resolvedDir.path),
+                  Set(present).isSubset(of: allowed) else { return nil }
+        }
+
+        var loaded: [String: Data] = [:]
+        for (name, sum) in manifest.files {
+            if let assetFilter, !assetFilter(name) { continue }
+            guard !name.contains("/"), !name.hasPrefix("."), name != manifestFile, name != sigFile else { return nil }
+            guard let data = readRegularFileNoFollow(resolvedDir.appendingPathComponent(name)),
+                  hex(SHA256.hash(data: data)) == sum else { return nil }
+            loaded[name] = data
+        }
+        return (manifest, loaded)
+    }
+
+    /// Re-verifies an on-disk catalog before trusting any manifests or assets in it.
+    static func verifyInstalled(dir: URL, kind: CatalogKind, manifest: CatalogManifest? = nil) -> Bool {
+        guard let verified = loadVerifiedCatalog(dir: dir, kind: kind) else { return false }
+        if let manifest { return verified.manifest == manifest }
+        return true
+    }
+
+    /// Stages verified assets into a private `0700` directory and executes the verified
+    /// script bytes directly over `/bin/bash -s` stdin without passing writable script paths.
+    static func runVerifiedScript(named scriptName: String,
+                                  in catalog: URL,
+                                  kind: CatalogKind,
+                                  assetFilter: ((String) -> Bool)? = nil,
+                                  arguments: [String],
+                                  environment: [String: String],
+                                  onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
+        let filter: ((String) -> Bool)? = assetFilter.map { extraFilter in
+            { $0 == scriptName || extraFilter($0) }
+        }
+        guard let verified = loadVerifiedCatalog(dir: catalog, kind: kind, assetFilter: filter),
+              let rawScript = verified.files[scriptName] else {
+            onLine("refused: could not verify \(scriptName) in \(kind.noun) catalog")
+            return 1
+        }
+        let fm = FileManager.default
+        let stageDir = GameMode.temporary.appendingPathComponent("mgf-run-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: stageDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            onLine("refused: could not prepare staging folder: \(error.localizedDescription)")
+            return 1
+        }
+        defer { try? fm.removeItem(at: stageDir) }
+        guard chmod(stageDir.path, 0o700) == 0 else {
+            onLine("refused: could not lock staging folder permissions")
+            return 1
+        }
+
+        for (name, data) in verified.files where name != scriptName {
+            let mode: mode_t = (name.hasSuffix(".sh") || !name.contains(".")) ? 0o700 : 0o644
+            guard writeVerifiedFile(data, to: stageDir.appendingPathComponent(name), mode: mode) else {
+                onLine("refused: could not stage verified asset \(name)")
+                return 1
+            }
+        }
+
+        let shim = Data("""
+        dirname() {
+          if [ "${1:-}" = "$0" ] || { [ "${1:-}" = "--" ] && [ "${2:-}" = "$0" ]; }; then
+            printf '%s\\n' "${MGVF_SCRIPT_DIR:-.}"
+          else
+            command dirname "$@"
+          fi
+        }
+
+        """.utf8)
+        var stdinData = Data(capacity: shim.count + rawScript.count)
+        stdinData.append(shim)
+        stdinData.append(rawScript)
+
+        var env = environment
+        env["MGVF_SCRIPT_DIR"] = stageDir.path
+        return await runStreaming("/bin/bash", ["-s", "--"] + arguments, stdin: stdinData, environment: env, onLine: onLine)
+    }
+
+    /// Stages a verified catalog directory into a private `0700` folder for secondary consumers
+    /// (such as `MGVF_MODULES`), returning `nil` if verification fails.
+    static func stageVerifiedCatalog(dir: URL, kind: CatalogKind,
+                                     assetFilter: ((String) -> Bool)? = nil) -> URL? {
+        guard let verified = loadVerifiedCatalog(dir: dir, kind: kind, assetFilter: assetFilter) else { return nil }
+        let fm = FileManager.default
+        let stageDir = GameMode.temporary.appendingPathComponent("mgf-stage-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: stageDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return nil
+        }
+        guard chmod(stageDir.path, 0o700) == 0 else {
+            try? fm.removeItem(at: stageDir)
+            return nil
+        }
+        for (name, data) in verified.files {
+            let mode: mode_t = (name.hasSuffix(".sh") || !name.contains(".")) ? 0o700 : 0o644
+            guard writeVerifiedFile(data, to: stageDir.appendingPathComponent(name), mode: mode) else {
+                try? fm.removeItem(at: stageDir)
+                return nil
+            }
+        }
+        return stageDir
+    }
 
     /// The release's manifest of one kind, its signature checked, and where its zip is.
     private static func signedManifest(_ kind: CatalogKind, _ source: URL?, key: String) async throws
-        -> (manifest: CatalogManifest, data: Data, zip: URL) {
+        -> (manifest: CatalogManifest, data: Data, signature: Data, zip: URL) {
         let (manifestURL, signatureURL, zipURL) = try await assets(kind, source)
         let manifestData = try await fetch(manifestURL)
         let signature = try await fetch(signatureURL)
-        guard let raw = Data(base64Encoded: key),
-              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw),
-              publicKey.isValidSignature(Data(base64Encoded: String(decoding: signature, as: UTF8.self)
-                  .trimmingCharacters(in: .whitespacesAndNewlines)) ?? signature, for: manifestData)
-        else { throw Failure.signature }
-        return (try JSONDecoder().decode(CatalogManifest.self, from: manifestData), manifestData, zipURL)
+        guard validSignature(signature, for: manifestData, key: key) else { throw Failure.signature }
+        return (try JSONDecoder().decode(CatalogManifest.self, from: manifestData), manifestData, signature, zipURL)
     }
 
     /// The version of a newer catalog this app can take and what it says it brings,
@@ -676,7 +1208,7 @@ enum Updater {
     /// are up to date.
     static func check(_ kind: CatalogKind = .fixes, from source: URL? = Updater.source,
                       publicKey key: String = Updater.key) async throws -> (version: Int, notes: String?)? {
-        let (manifest, _, _) = try await signedManifest(kind, source, key: key)
+        let (manifest, _, _, _) = try await signedManifest(kind, source, key: key)
         guard manifest.version > (Catalog.active(kind).manifest?.version ?? 0) else { return nil }
         guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else {
             throw Failure.app(manifest.minimumApp)
@@ -691,7 +1223,7 @@ enum Updater {
     @discardableResult
     static func update(_ kind: CatalogKind = .fixes, from source: URL? = Updater.source,
                        publicKey key: String = Updater.key) async throws -> String {
-        let (manifest, manifestData, zipURL) = try await signedManifest(kind, source, key: key)
+        let (manifest, manifestData, signatureData, zipURL) = try await signedManifest(kind, source, key: key)
         let active = Catalog.active(kind).manifest?.version ?? 0
         guard manifest.version > active else { return "The \(kind.noun) are up to date (catalog \(active))." }
         guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else {
@@ -703,7 +1235,7 @@ enum Updater {
         let fm = FileManager.default
         let store = kind.store
         try fm.createDirectory(at: store, withIntermediateDirectories: true)
-        let staging = store.appendingPathComponent(".incoming-\(UUID().uuidString)")
+        let staging = store.appendingPathComponent(".staging-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         let zipFile = staging.appendingPathComponent("catalog.zip")
@@ -728,22 +1260,42 @@ enum Updater {
             }
         }
         try manifestData.write(to: files.appendingPathComponent("\(kind.stem).json"))
-
-        // In place under its version, then the switch, in one rename.
-        let target = store.appendingPathComponent(String(manifest.version))
-        try? fm.removeItem(at: target)
-        try fm.moveItem(at: files, to: target)
-        let link = store.appendingPathComponent(".current-\(UUID().uuidString)")
-        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: String(manifest.version))
-        guard rename(link.path, store.appendingPathComponent("current").path) == 0 else {
-            try? fm.removeItem(at: link)
-            throw Failure.missing("a place to put the catalog")
+        try signatureData.write(to: files.appendingPathComponent("\(kind.stem).json.sig"))
+        #if DEBUG
+        if key != publicKey {
+            let pinURL = files.appendingPathComponent(".debug-pubkey")
+            try Data(key.utf8).write(to: pinURL)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pinURL.path)
         }
-        // Keep the one before, for a look back; drop the rest.
-        let versions = ((try? fm.contentsOfDirectory(atPath: store.path)) ?? [])
-            .compactMap(Int.init).sorted(by: >)
-        for old in versions.dropFirst(2) {
-            try? fm.removeItem(at: store.appendingPathComponent(String(old)))
+        #endif
+
+        // Serialize catalog swaps across processes; never delete an existing verified version directory.
+        let catalogLock = store.appendingPathComponent(".catalog.lock")
+        try await FileLock.withExclusiveLockAsync(for: catalogLock, lockURL: catalogLock) {
+            let fm = FileManager.default
+            let target = store.appendingPathComponent(String(manifest.version))
+            if loadVerifiedCatalog(dir: target, kind: kind) == nil {
+                if fm.fileExists(atPath: target.path) {
+                    let stale = staging.appendingPathComponent("stale-\(UUID().uuidString)")
+                    try fm.moveItem(at: target, to: stale)
+                }
+                try fm.moveItem(at: files, to: target)
+            }
+            let link = store.appendingPathComponent(".current-\(UUID().uuidString)")
+            guard symlink(String(manifest.version), link.path) == 0 else {
+                throw Failure.missing("a place to put the catalog")
+            }
+            let currentLink = store.appendingPathComponent("current")
+            guard rename(link.path, currentLink.path) == 0 else {
+                _ = unlink(link.path)
+                throw Failure.missing("a place to put the catalog")
+            }
+            // Keep the one before, for a look back; drop the rest.
+            let versions = ((try? fm.contentsOfDirectory(atPath: store.path)) ?? [])
+                .compactMap(Int.init).sorted(by: >)
+            for old in versions.dropFirst(2) {
+                try? fm.removeItem(at: store.appendingPathComponent(String(old)))
+            }
         }
         return kind == .fixes ? "New fixes installed: catalog \(manifest.version)."
             : "New Wine modules installed: catalog \(manifest.version)."

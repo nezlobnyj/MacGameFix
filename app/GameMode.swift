@@ -128,7 +128,12 @@ enum GameMode {
         return games
     }
     static func saveExclusions(_ games: [ExcludedGame], replacing original: Data) throws {
-        let lock = InstallLock()
+        let lock: InstallLock
+        do {
+            lock = try InstallLock.acquireSync()
+        } catch {
+            throw ExclusionFailure(message: "Could not lock Game Mode settings: \(error.localizedDescription)")
+        }
         defer { lock.release() }
         guard try exclusionData() == original else {
             throw ExclusionFailure(message: "Exclusions changed outside this dialog. Reopen Exclude Games to load the latest choices.")
@@ -463,8 +468,23 @@ enum GameMode {
     /// Puts every bundle and link in place; what it changed, for the log.
     @discardableResult
     static func keep(shortcuts: [InstalledGame]? = nil) -> [String] {
-        let lock = InstallLock()
+        guard let lock = try? InstallLock.acquireSync() else {
+            return ["Game Mode: could not acquire installer lock; existing links left unchanged."]
+        }
         defer { lock.release() }
+        return keepUnlocked(shortcuts: shortcuts)
+    }
+
+    @discardableResult
+    static func keepAsync(shortcuts: [InstalledGame]? = nil) async -> [String] {
+        guard let lock = try? await InstallLock.acquire() else {
+            return ["Game Mode: could not acquire installer lock; existing links left unchanged."]
+        }
+        defer { lock.release() }
+        return keepUnlocked(shortcuts: shortcuts)
+    }
+
+    private static func keepUnlocked(shortcuts: [InstalledGame]?) -> [String] {
         let optedOut: [ExcludedGame]
         do { optedOut = try excludedGames(in: exclusionData()) }
         catch { return ["Game Mode: could not read exclusions; existing links left unchanged. " + error.localizedDescription] }
@@ -524,8 +544,18 @@ enum GameMode {
 
     /// Takes every link of ours out of ntdll's folders, and the bundles with them.
     static func remove() {
-        let lock = InstallLock()
+        guard let lock = try? InstallLock.acquireSync() else { return }
         defer { lock.release() }
+        removeUnlocked()
+    }
+
+    static func removeAsync() async {
+        guard let lock = try? await InstallLock.acquire() else { return }
+        defer { lock.release() }
+        removeUnlocked()
+    }
+
+    private static func removeUnlocked() {
         let fm = FileManager.default
         for dir in (try? fm.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)) ?? []
         where dir.lastPathComponent.hasPrefix("winetemp-") {

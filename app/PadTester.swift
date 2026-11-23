@@ -81,7 +81,21 @@ final class TestPad {
     let edge: Bool
     let location: UInt32
     private var sequence: UInt8 = 0
-    private let lock = NSLock()
+    private var closed = false
+    private static let queueKey = DispatchSpecificKey<Void>()
+    static let queue: DispatchQueue = {
+        let q = DispatchQueue(label: "pad-haptics", qos: .userInteractive)
+        q.setSpecific(key: queueKey, value: ())
+        return q
+    }()
+
+    static func onQueue(_ work: () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            work()
+        } else {
+            queue.sync(execute: work)
+        }
+    }
 
     var name: String { (edge ? "DualSense Edge" : "DualSense") + (bluetooth ? " over Bluetooth" : " on a cable") }
 
@@ -103,7 +117,13 @@ final class TestPad {
         }
     }
 
-    deinit { IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone)) }
+    deinit {
+        let device = self.device
+        TestPad.onQueue {
+            closed = true
+            IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+    }
 
     static func crc32(seed: UInt8, _ data: ArraySlice<UInt8>) -> UInt32 {
         var crc: UInt32 = ~0
@@ -117,13 +137,13 @@ final class TestPad {
     }
 
     private func nextSequence() -> UInt8 {
-        lock.lock(); defer { lock.unlock() }
         let s = sequence
         sequence = (sequence &+ 1) & 15
         return s << 4
     }
 
     private func send(_ report: [UInt8]) {
+        guard !closed else { return }
         var report = report
         if bluetooth {
             let crc = TestPad.crc32(seed: 0xa2, report[0..<(report.count - 4)])
@@ -135,42 +155,46 @@ final class TestPad {
     /// The pad's output: the 47 bytes after the USB report id, as report 0x02
     /// on a cable or 0x31 over Bluetooth.
     func output(_ payload: [UInt8]) {
-        if bluetooth {
-            var report = [UInt8](repeating: 0, count: 78)
-            report[0] = 0x31
-            report[1] = nextSequence()
-            report[2] = 0x10
-            for i in 0..<47 { report[3 + i] = payload[i] }
-            send(report)
-        } else {
-            var report = [UInt8](repeating: 0, count: edge ? 64 : 48)
-            report[0] = 0x02
-            for i in 0..<47 { report[1 + i] = payload[i] }
-            send(report)
+        TestPad.onQueue {
+            if bluetooth {
+                var report = [UInt8](repeating: 0, count: 78)
+                report[0] = 0x31
+                report[1] = nextSequence()
+                report[2] = 0x10
+                for i in 0..<47 { report[3 + i] = payload[i] }
+                send(report)
+            } else {
+                var report = [UInt8](repeating: 0, count: edge ? 64 : 48)
+                report[0] = 0x02
+                for i in 0..<47 { report[1 + i] = payload[i] }
+                send(report)
+            }
         }
     }
 
     /// 64 frames of 3 kHz signed 8-bit stereo haptics over Bluetooth: report
     /// 0x33 for the first, which sets the pad's audio up, then 0x32.
     func haptics(index: Int, _ samples: [Int8]) {
-        let first = index == 0
-        var report = [UInt8](repeating: 0, count: first ? 206 : 142)
-        report[0] = first ? 0x33 : 0x32
-        report[1] = nextSequence()
-        report[2] = 0x91
-        let offset: Int
-        if first {
-            report[3] = 7; report[4] = 0xfe
-            for i in 5..<10 { report[i] = 48 }
-            report[10] = 0; report[11] = 0xd2; report[12] = 64
-            offset = 13
-        } else {
-            report[3] = 3; report[4] = 0x62; report[5] = 48
-            report[6] = UInt8(truncatingIfNeeded: index * 2); report[7] = 0xd2; report[8] = 64
-            offset = 9
+        TestPad.onQueue {
+            let first = index == 0
+            var report = [UInt8](repeating: 0, count: first ? 206 : 142)
+            report[0] = first ? 0x33 : 0x32
+            report[1] = nextSequence()
+            report[2] = 0x91
+            let offset: Int
+            if first {
+                report[3] = 7; report[4] = 0xfe
+                for i in 5..<10 { report[i] = 48 }
+                report[10] = 0; report[11] = 0xd2; report[12] = 64
+                offset = 13
+            } else {
+                report[3] = 3; report[4] = 0x62; report[5] = 48
+                report[6] = UInt8(truncatingIfNeeded: index * 2); report[7] = 0xd2; report[8] = 64
+                offset = 9
+            }
+            for i in 0..<128 { report[offset + i] = UInt8(bitPattern: samples[i]) }
+            send(report)
         }
-        for i in 0..<128 { report[offset + i] = UInt8(bitPattern: samples[i]) }
-        send(report)
     }
 
     static func connected() -> [TestPad] {
@@ -245,6 +269,10 @@ final class PadTester: ObservableObject {
         case .haptics: startHaptics(pad)
         case .triggers: startTriggers(pad)
         }
+        guard running != nil else {
+            self.pad = nil
+            return
+        }
         clock = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -254,12 +282,16 @@ final class PadTester: ObservableObject {
         clock?.invalidate(); clock = nil
         triggerTimer?.invalidate(); triggerTimer = nil
         if let pcm {
-            pcm.cancel()
+            let currentPad = pad
             self.pcm = nil
-            // Back from haptics to the motors, silent.
-            var payload = [UInt8](repeating: 0, count: 47)
-            payload[0] = 0x03
-            pad?.output(payload)
+            // Cancel on the timer's own serial queue before sending the 0x03 reset
+            // so no in-flight 0x32 packet can land after 0x03.
+            TestPad.onQueue {
+                pcm.cancel()
+                var payload = [UInt8](repeating: 0, count: 47)
+                payload[0] = 0x03
+                currentPad?.output(payload)
+            }
         }
         engine?.stop(); engine = nil
         if running == .triggers, let pad {
@@ -312,10 +344,11 @@ final class PadTester: ObservableObject {
         status = statusLine()
         if pad.bluetooth {
             pad.output(powerPayload(pad, audio: true))
-            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: DispatchQueue(label: "pad-haptics", qos: .userInteractive))
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: TestPad.queue)
             var index = 0, frame = 0
             timer.schedule(deadline: .now() + 0.03, repeating: 64.0 / 3000, leeway: .milliseconds(1))
-            timer.setEventHandler {
+            timer.setEventHandler { [weak timer] in
+                guard timer?.isCancelled == false else { return }
                 var samples = [Int8](repeating: 0, count: 128)
                 for i in 0..<64 {
                     let t = Double(frame + i) / 3000

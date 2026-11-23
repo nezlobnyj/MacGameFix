@@ -58,6 +58,7 @@ final class LineBuffer: @unchecked Sendable {
 /// Runs a command, delivering each output line as it arrives, and returns the
 /// exit status (-1 when it could not be started).
 func runStreaming(_ executable: String, _ arguments: [String],
+                          stdin: Data? = nil,
                           environment extra: [String: String],
                           onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
     await withCheckedContinuation { (cont: CheckedContinuation<Int32, Never>) in
@@ -73,6 +74,8 @@ func runStreaming(_ executable: String, _ arguments: [String],
         for (k, v) in extra { env[k] = v }
         proc.environment = env
 
+        let inPipe = stdin != nil ? Pipe() : nil
+        if let inPipe { proc.standardInput = inPipe }
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = pipe
@@ -103,7 +106,25 @@ func runStreaming(_ executable: String, _ arguments: [String],
         }
         do {
             try proc.run()
+            if let stdin, let writeHandle = inPipe?.fileHandleForWriting {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+                    _ = stdin.withUnsafeBytes { raw -> Bool in
+                        guard let base = raw.baseAddress else { return true }
+                        var offset = 0
+                        while offset < stdin.count {
+                            let n = write(writeHandle.fileDescriptor, base.advanced(by: offset), stdin.count - offset)
+                            if n > 0 { offset += n }
+                            else if n < 0 && errno == EINTR { continue }
+                            else { return false }
+                        }
+                        return true
+                    }
+                    try? writeHandle.close()
+                }
+            }
         } catch {
+            try? inPipe?.fileHandleForWriting.close()
             pipe.fileHandleForReading.readabilityHandler = nil
             proc.terminationHandler = nil
             onLine("could not start \(executable): \(error.localizedDescription)")
@@ -216,20 +237,26 @@ struct Game: Decodable, Identifiable, Hashable {
     /// where these titles keep it: the folder itself, the carrier's folder (The
     /// Witcher 3 keeps both in bin/x64_dx12), and Unreal's
     /// <Project>/Binaries/Win64.
-    func isRooted(at folder: URL) -> Bool {
+    func mainExecutable(in folder: URL) -> URL? {
         let fm = FileManager.default
-        if fm.fileExists(atPath: folder.appendingPathComponent(exe).path) { return true }
-        if !carrierDir.isEmpty,
-           fm.fileExists(atPath: folder.appendingPathComponent(carrierDir).appendingPathComponent(exe).path) {
-            return true
+        let direct = folder.appendingPathComponent(exe)
+        if fm.fileExists(atPath: direct.path) { return direct }
+        if !carrierDir.isEmpty {
+            let carried = folder.appendingPathComponent(carrierDir).appendingPathComponent(exe)
+            if fm.fileExists(atPath: carried.path) { return carried }
         }
-        let subs = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let subs = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for sub in subs where sub.lastPathComponent != "Engine" {
-            if fm.fileExists(atPath: sub.appendingPathComponent("Binaries/Win64").appendingPathComponent(exe).path) {
-                return true
-            }
+            let unreal = folder.appendingPathComponent(sub.lastPathComponent)
+                .appendingPathComponent("Binaries/Win64").appendingPathComponent(exe)
+            if fm.fileExists(atPath: unreal.path) { return unreal }
         }
-        return false
+        return nil
+    }
+
+    func isRooted(at folder: URL) -> Bool {
+        mainExecutable(in: folder) != nil
     }
 
     /// Derive roots only from declared executable/layout information. No bottle crawl.
@@ -648,7 +675,10 @@ extension Libraries {
             for (game, root) in matches {
                 let known = shortcut.bottle.map { Prefix(kind: .bottle, path: $0) }
                 if let i = hits.firstIndex(where: { $0.key == gameKey(root, game.name) }) {
-                    if game.needsPrefix, let known, !hits[i].prefixes.contains(known) { hits[i].prefixes.append(known) }
+                    if game.needsPrefix, let known {
+                        if !hits[i].prefixes.contains(known) { hits[i].prefixes.append(known) }
+                        if hits[i].chosen.isEmpty { hits[i].chosen = [known] }
+                    }
                 } else {
                     var hit = Hit(game: game, folder: root)
                     if game.needsPrefix {
@@ -680,7 +710,7 @@ extension Libraries {
 /// What a catalog of fixes carries: the installers and every file they name,
 /// with games.json. The bundle holds one; a newer, verified one downloaded from
 /// the releases replaces it without a new app (Automation.swift).
-struct CatalogManifest: Codable {
+struct CatalogManifest: Codable, Equatable {
     /// When the catalog was built, in seconds: the newer one wins.
     var version: Int
     /// The app version it needs, for a catalog that asks more of the app.
@@ -746,20 +776,32 @@ enum Catalog {
     }
 
     static func manifest(in dir: URL, _ kind: CatalogKind = .fixes) -> CatalogManifest? {
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent("\(kind.stem).json")) else { return nil }
+        guard let data = Updater.readRegularFileNoFollow(dir.appendingPathComponent("\(kind.stem).json")) else { return nil }
         return try? JSONDecoder().decode(CatalogManifest.self, from: data)
     }
 
-    /// The catalog to use: a downloaded one when it is newer than the bundle's
-    /// and this app is new enough for it, else the bundle's own.
+    /// The catalog to use: a downloaded one when it is present and newer than the bundle's
+    /// (or corrupted/tampered, so callers fail closed), else the bundle's own.
     static func active(_ kind: CatalogKind = .fixes) -> (dir: URL, manifest: CatalogManifest?) {
         let bundled = Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")
         let mine = manifest(in: bundled, kind)
-        let current = kind.store.appendingPathComponent("current").resolvingSymlinksInPath()
-        if let theirs = manifest(in: current, kind),
-           theirs.version > (mine?.version ?? 0),
-           !versionLess(appVersion, theirs.minimumApp) {
-            return (current, theirs)
+        let currentLink = kind.store.appendingPathComponent("current")
+        var linkSt = stat()
+        if lstat(currentLink.path, &linkSt) == 0 {
+            let current = currentLink.resolvingSymlinksInPath().standardizedFileURL
+            let storePath = kind.store.resolvingSymlinksInPath().standardizedFileURL.path
+            if !current.path.hasPrefix(storePath + "/") {
+                return (current, nil)
+            }
+            let theirs = manifest(in: current, kind)
+            if theirs == nil {
+                return (current, nil)
+            }
+            if let theirs,
+               theirs.version > (mine?.version ?? 0),
+               !versionLess(appVersion, theirs.minimumApp) {
+                return (current, theirs)
+            }
         }
         return (bundled, mine)
     }
@@ -772,7 +814,8 @@ enum Catalog {
     /// an app that would let the agent keep them never lists them.
     static func games(in dir: URL, testing: Bool = AutoSettings.load().testingFixes) -> [Game] {
         struct Table: Decodable { let games: [Game]; let testing: [Game]?; let byHand: [Game]? }
-        let data = (try? Data(contentsOf: dir.appendingPathComponent("games.json"))) ?? Data()
+        guard let verified = Updater.loadVerifiedCatalog(dir: dir, kind: .fixes, assetFilter: { $0 == "games.json" }),
+              let data = verified.files["games.json"] else { return [] }
         guard let table = try? JSONDecoder().decode(Table.self, from: data) else { return [] }
         let byHand = (table.byHand ?? []).filter { testing || $0.testing == nil }
         let more = (testing ? table.testing ?? [] : []) + byHand
@@ -902,31 +945,152 @@ enum Fixer {
     static func run(_ game: Game, folder: URL, prefix: String?, catalog: URL, _ extra: [String],
                     onProgress: (@Sendable (Double) -> Void)? = nil,
                     onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
-        let lock = InstallLock()
+        let lock: InstallLock
+        do {
+            lock = try await InstallLock.acquire()
+        } catch {
+            onLine("refused: \(error.localizedDescription)")
+            return 1
+        }
         defer { lock.release() }
-        let script = catalog.appendingPathComponent(game.script).path
-        var env: [String: String] = ["MGVF_MODULES": Catalog.active(.modules).dir.path, "MGVF_PROGRESS": "1"]
+        let modules = Catalog.active(.modules)
+        var stagedModules: URL?
+        defer { if let stagedModules { try? FileManager.default.removeItem(at: stagedModules) } }
+        var modulesPath = modules.dir.path
+        var linkSt = stat()
+        if modules.manifest != nil || lstat(CatalogKind.modules.store.appendingPathComponent("current").path, &linkSt) == 0 {
+            if game.script == "install-fh6-fix.sh" {
+                guard let staged = Updater.stageVerifiedCatalog(dir: modules.dir, kind: .modules) else {
+                    onLine("refused: could not verify Wine modules catalog")
+                    return 1
+                }
+                stagedModules = staged
+                modulesPath = staged.path
+            } else {
+                guard Updater.loadVerifiedCatalog(dir: modules.dir, kind: .modules, assetFilter: { _ in false }) != nil else {
+                    onLine("refused: could not verify Wine modules catalog")
+                    return 1
+                }
+            }
+        }
+        var env: [String: String] = ["MGVF_MODULES": modulesPath, "MGVF_PROGRESS": "1"]
         if game.needsPrefix, let prefix { env["MGVF_BOTTLE"] = prefix }
         // Where a fix that changes a game's app keeps its original.
         if game.inApp { env["MGVF_APP_BACKUP"] = Paths.appBackup.path }
-        return await runStreaming("/bin/bash", [script, folder.path] + extra, environment: env) { line in
+        return await Updater.runVerifiedScript(named: game.script, in: catalog, kind: .fixes,
+                                               arguments: [folder.path] + extra, environment: env) { line in
             if let fraction = progress(line) { onProgress?(fraction) } else { onLine(line) }
         }
     }
 }
 
 /// An exclusive lock on a file in MacGameFix's support folder, held for one
-/// installer run. Blocks until the other holder is done.
+/// installer run. Acquires off Swift's cooperative pool and fails closed if
+/// the lock file cannot be opened or locked.
 final class InstallLock: @unchecked Sendable {
-    private var fd: Int32 = -1
-    init() {
-        try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
-        fd = open(Paths.installLock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        if fd >= 0 { flock(fd, LOCK_EX) }
+    enum Failure: LocalizedError {
+        case directory(String, Int32)
+        case open(String, Int32)
+        case lock(String, Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .directory(let path, let err):
+                return "Could not prepare lock directory for \(path): \(String(cString: strerror(err)))."
+            case .open(let path, let err):
+                return "Could not open installer lock \(path): \(String(cString: strerror(err)))."
+            case .lock(let path, let err):
+                return "Could not acquire installer lock \(path): \(String(cString: strerror(err)))."
+            }
+        }
     }
+
+    private static let lockQueue = DispatchQueue(label: "io.github.macgamefix.install-lock",
+                                                 qos: .userInitiated,
+                                                 attributes: .concurrent)
+    private static let stateLock = NSLock()
+    private static var heldCount = 0
+    private static var releaseWaiters: [@Sendable () -> Void] = []
+
+    /// Whether any `InstallLock` instance is currently held by this process.
+    static var isHeldInProcess: Bool {
+        stateLock.withLock { heldCount > 0 }
+    }
+
+    /// Invokes `body` immediately if no in-process install lock is active, or once
+    /// the last in-process install lock is released.
+    static func notifyWhenReleasedInProcess(_ body: @escaping @Sendable () -> Void) {
+        let immediate: Bool = stateLock.withLock {
+            if heldCount == 0 { return true }
+            releaseWaiters.append(body)
+            return false
+        }
+        if immediate { body() }
+    }
+
+    private let fdLock = NSLock()
+    private var fd: Int32
+
+    private init(fd: Int32) {
+        self.fd = fd
+    }
+
+    private static func openAndLock() throws -> InstallLock {
+        let lockFile = Paths.installLock.standardizedFileURL
+        do {
+            try FileManager.default.createDirectory(at: lockFile.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+        } catch {
+            throw Failure.directory(lockFile.path, errno != 0 ? errno : EIO)
+        }
+        let fd = open(lockFile.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw Failure.open(lockFile.path, errno)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let err = errno
+            close(fd)
+            throw Failure.lock(lockFile.path, err)
+        }
+        stateLock.withLock { heldCount += 1 }
+        return InstallLock(fd: fd)
+    }
+
+    /// Acquires the installer lock on a dedicated GCD queue so callers never
+    /// block Swift's cooperative thread pool while waiting on `flock(LOCK_EX)`.
+    static func acquire() async throws -> InstallLock {
+        try await withCheckedThrowingContinuation { cont in
+            lockQueue.async {
+                cont.resume(with: Result { try openAndLock() })
+            }
+        }
+    }
+
+    /// Synchronous acquisition on the dedicated GCD queue for synchronous callers.
+    static func acquireSync() throws -> InstallLock {
+        try lockQueue.sync { try openAndLock() }
+    }
+
     func release() {
-        if fd >= 0 { flock(fd, LOCK_UN); close(fd); fd = -1 }
+        let closedFD: Int32 = fdLock.withLock {
+            let current = fd
+            fd = -1
+            return current
+        }
+        guard closedFD >= 0 else { return }
+        _ = flock(closedFD, LOCK_UN)
+        close(closedFD)
+        let waiters: [@Sendable () -> Void] = Self.stateLock.withLock {
+            Self.heldCount = max(0, Self.heldCount - 1)
+            guard Self.heldCount == 0 else { return [] }
+            let list = Self.releaseWaiters
+            Self.releaseWaiters.removeAll()
+            return list
+        }
+        for waiter in waiters { waiter() }
     }
+
     deinit { release() }
 }
 
@@ -1002,8 +1166,46 @@ enum GameLibrary {
                         entries: assemble(steam: ProbeGames.steam(extra: extra), shortcuts: shortcuts, hits: patches.hits), shortcuts: shortcuts)
     }
 
+    private static func isAuxiliaryShortcutExecutable(_ exe: URL) -> Bool {
+        let lower = exe.lastPathComponent.lowercased()
+        let exact: Set<String> = [
+            "uninstall.exe", "uninst.exe", "setup.exe", "dxsetup.exe", "dotnetfx.exe",
+            "crashreporter.exe", "crashreportclient.exe", "unitycrashhandler64.exe",
+            "unitycrashhandler32.exe", "werfault.exe"
+        ]
+        if exact.contains(lower) { return true }
+        return lower.hasPrefix("unins") || lower.hasPrefix("vcredist")
+            || lower.contains("prereqsetup") || lower.contains("crashhandler") || lower.contains("crashreport")
+    }
+
+    private static func shortcutMatchScore(_ shortcut: InstalledGame, exe: URL, steamName: String, hit: Hit?) -> Int {
+        if isAuxiliaryShortcutExecutable(exe) { return -1000 }
+        let exeName = exe.lastPathComponent.lowercased()
+        let exeStem = exe.deletingPathExtension().lastPathComponent.lowercased()
+        let shortLower = shortcut.name.lowercased()
+        let steamLower = steamName.lowercased()
+        var score = 0
+        if let hit {
+            if hit.game.exe.lowercased() == exeName { score += 100 }
+            else if (hit.game.alsoRuns ?? []).contains(where: { $0.lowercased() == exeName }) { score += 80 }
+        }
+        func alphanumeric(_ s: String) -> String { String(s.unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
+        let normSteam = alphanumeric(steamLower)
+        if !normSteam.isEmpty {
+            if alphanumeric(shortLower) == normSteam || alphanumeric(exeStem) == normSteam { score += 50 }
+            else if shortLower.contains(steamLower) || steamLower.contains(exeStem) { score += 25 }
+        }
+        let toolWords = ["config", "configuration", "settings", "setup", "uninstall", "benchmark", "modmanager", "crash", "diagnostic"]
+        if toolWords.contains(where: { (shortLower.contains($0) || exeStem.contains($0)) && !steamLower.contains($0) }) {
+            score -= 40
+        }
+        return score
+    }
+
     static func assemble(steam: [ProbeGame], shortcuts: [InstalledGame], hits: [Hit]) -> [LibraryEntry] {
         let nativeLibraries = Set(Libraries.nativeSteamLibraries().map { $0.resolvingSymlinksInPath().path })
+        let steamNames = steam.map(\.name)
+        var bestScore = [Int: Int]()
         var entries = steam.map { game -> LibraryEntry in
             let prefixes = Libraries.prefixes(for: game.folder)
             return LibraryEntry(profile: InstalledGame(appid: game.appid, name: game.name), folder: game.folder,
@@ -1012,7 +1214,13 @@ enum GameLibrary {
         }
         for shortcut in shortcuts {
             guard let exe = shortcut.executable else { continue }
-            if let i = entries.firstIndex(where: { exe.path.hasPrefix($0.folder.resolvingSymlinksInPath().path + "/") }) {
+            let resolvedExe = exe.resolvingSymlinksInPath()
+            if let i = entries[0..<steamNames.count].firstIndex(where: { resolvedExe.path.hasPrefix($0.folder.resolvingSymlinksInPath().path + "/") }) {
+                let folderPath = entries[i].folder.resolvingSymlinksInPath().path
+                let hit = hits.first { $0.folder.resolvingSymlinksInPath().path == folderPath }
+                let score = shortcutMatchScore(shortcut, exe: resolvedExe, steamName: steamNames[i], hit: hit)
+                guard score >= 0, score > (bestScore[i] ?? Int.min) else { continue }
+                bestScore[i] = score
                 // Keep Steam's profile ID/presets while using the friendly launcher name and exact launch source.
                 entries[i].profile.name = shortcut.name
                 entries[i].profile.executable = exe
@@ -1021,7 +1229,7 @@ enum GameLibrary {
                 entries[i].profile.iconURL = shortcut.iconURL
             } else {
                 let patch = hits.first { hit in
-                    hit.game.root(for: exe)?.path == hit.folder.resolvingSymlinksInPath().path
+                    hit.game.root(for: resolvedExe)?.path == hit.folder.resolvingSymlinksInPath().path
                 }
                 entries.append(LibraryEntry(profile: shortcut, folder: patch?.folder ?? exe.deletingLastPathComponent(), hitID: patch?.id))
             }
@@ -1033,9 +1241,7 @@ enum GameLibrary {
         }
         // Retain supported installations found through explicit patch folders too.
         for hit in hits where !entries.contains(where: { $0.hitID == hit.id }) {
-            let executable = [hit.folder.appendingPathComponent(hit.game.exe),
-                              hit.folder.appendingPathComponent(hit.game.carrierDir).appendingPathComponent(hit.game.exe)]
-                .first { FileManager.default.fileExists(atPath: $0.path) }
+            let executable = hit.game.mainExecutable(in: hit.folder)
             let profile = InstalledGame(appid: LocalGames.profileID(executable ?? hit.folder), name: hit.game.name,
                                         executable: executable)
             entries.append(LibraryEntry(profile: profile, folder: hit.folder, hitID: hit.id,

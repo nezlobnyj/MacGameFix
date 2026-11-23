@@ -170,7 +170,9 @@ enum Engine {
 
     static func builds(in catalog: URL) -> [EngineBuild] {
         struct Table: Decodable { let builds: [EngineBuild] }
-        let data = (try? Data(contentsOf: catalog.appendingPathComponent("engine-modules.json"))) ?? Data()
+        guard let verified = Updater.loadVerifiedCatalog(dir: catalog, kind: .modules,
+                                                         assetFilter: { $0 == "engine-modules.json" }),
+              let data = verified.files["engine-modules.json"] else { return [] }
         return (try? JSONDecoder().decode(Table.self, from: data))?.builds ?? []
     }
 
@@ -196,7 +198,10 @@ enum Engine {
         func fex(_ root: URL) -> Bool {
             fm.fileExists(atPath: root.appendingPathComponent("lib/wine/aarch64-unix").path)
         }
-        for dir in [URL(fileURLWithPath: "/Applications"), Paths.home.appendingPathComponent("Applications")] {
+        let appDirs = ProcessInfo.processInfo.environment["MACGAMEFIX_HOME"] == nil
+            ? [URL(fileURLWithPath: "/Applications"), Paths.home.appendingPathComponent("Applications")]
+            : [Paths.home.appendingPathComponent("Applications")]
+        for dir in appDirs {
             for app in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
                 .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
             where app.pathExtension == "app" && app.lastPathComponent.lowercased().hasPrefix("crossover") {
@@ -249,11 +254,23 @@ enum Engine {
     /// installers take, so it never runs beside one of them.
     static func run(_ target: EngineTarget, part: EnginePart? = nil, catalog: URL, _ extra: [String],
                     onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
-        let lock = InstallLock()
+        let lock: InstallLock
+        do {
+            lock = try await InstallLock.acquire()
+        } catch {
+            onLine("refused: \(error.localizedDescription)")
+            return 1
+        }
         defer { lock.release() }
-        let script = catalog.appendingPathComponent(Self.script).path
-        return await runStreaming("/bin/bash", [script, target.root.path] + extra + (part.map { [$0.argument] } ?? []),
-                                  environment: ["MGVF_ENGINE_BACKUP": backups.path], onLine: onLine)
+        return await Updater.runVerifiedScript(
+            named: Self.script,
+            in: catalog,
+            kind: .modules,
+            assetFilter: { $0 == "engine-modules.json" || $0.hasPrefix("engine-\(target.build)-") },
+            arguments: [target.root.path] + extra + (part.map { [$0.argument] } ?? []),
+            environment: ["MGVF_ENGINE_BACKUP": backups.path],
+            onLine: onLine
+        )
     }
 
     static func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
@@ -287,7 +304,7 @@ enum Engine {
         // The first look only learns what is there: those runners are not new.
         let firstLook = state.engineSeen == nil
         let seen = Set(state.engineSeen ?? [])
-        state.engineSeen = targets.map(\.key)
+        var deferred = Set<String>()
         var events: [AgentEvent] = []
         func once(_ key: String, _ message: String, failed: Bool) {
             guard state.engineNoted[key] != message else { return }
@@ -300,10 +317,14 @@ enum Engine {
                 let path = target.key
                 // The controls keep the key they always had, so what was noted before stays noted.
                 let noted = part == .controls ? path : "\(path)#\(part.rawValue)"
-                guard !settings.declined(part, path),
-                      let build = builds.first(where: { $0.build == target.build }), part.carried(by: build) else { continue }
+                guard !settings.declined(part, path) else { continue }
                 let kept = settings.kept(part, path)
                 let fresh = !firstLook && !seen.contains(path) && target.app == nil && runnerKept && settings.modulesNewBuilds
+                guard let build = builds.first(where: { $0.build == target.build }) else {
+                    if fresh { deferred.insert(path) }
+                    continue
+                }
+                guard part.carried(by: build) else { continue }
                 guard kept || fresh else { continue }
                 let before = await status(target, part: part, catalog: catalog)
                 let needs: String
@@ -320,7 +341,10 @@ enum Engine {
                     once(noted, "\(target.name) needs \(needs). Install it from MacGameFix's Improvements tab.", failed: false)
                     continue
                 }
-                if running(target) { continue }
+                if running(target) {
+                    if fresh { deferred.insert(path) }
+                    continue
+                }
                 let out = Collected()
                 let code = await run(target, part: part, catalog: catalog, []) { out.add($0) }
                 if code == 0, await status(target, part: part, catalog: catalog) == .installed {
@@ -334,6 +358,9 @@ enum Engine {
                 }
             }
         }
+        state.engineSeen = firstLook
+            ? targets.map(\.key)
+            : targets.map(\.key).filter { seen.contains($0) || !deferred.contains($0) }
         return events
     }
 

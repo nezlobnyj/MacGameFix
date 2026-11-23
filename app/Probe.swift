@@ -220,8 +220,9 @@ enum Probe {
         var videos: [String: [String]] = [:]
         var sniffed: [String: [String]] = [:]   // by extension: the labels of the files opened
         var files = 0
-        let root = game.folder.standardizedFileURL.path
-        if let walk = fm.enumerator(at: game.folder, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
+        let folder = game.folder.resolvingSymlinksInPath().standardizedFileURL
+        let root = folder.path
+        if let walk = fm.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
             for case let url as URL in walk {
                 files += 1
@@ -229,7 +230,9 @@ enum Probe {
                     f.limits.append("stopped after \(fileLimit) files")
                     break
                 }
-                let rel = String(url.standardizedFileURL.path.dropFirst(root.count + 1))
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard path.hasPrefix(root + "/") else { continue }
+                let rel = String(path.dropFirst(root.count + 1))
                 let lower = url.lastPathComponent.lowercased()
                 if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                     dirs.insert(lower)
@@ -404,6 +407,16 @@ enum Probe {
     static func ownLog(_ game: ProbeGame, findings: ProbeFindings, lines: Int = 300) -> (name: String, text: String)? {
         let fm = FileManager.default
         var places: [URL] = []
+        func contained(_ candidate: URL, inside base: URL) -> URL? {
+            let resolvedBase = base.resolvingSymlinksInPath().standardizedFileURL.path
+            let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path.hasPrefix(resolvedBase + "/") else { return nil }
+            return resolved
+        }
+        func validSegment(_ value: String) -> Bool {
+            !value.isEmpty && value != "." && value != ".."
+                && !value.contains("/") && !value.contains("\\") && !value.contains("\0")
+        }
         let users = Probe.places(for: game.folder, given: game.prefixes).named.flatMap { prefix -> [URL] in
             let base = prefix.path.appendingPathComponent("drive_c/users")
             return ((try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
@@ -412,28 +425,61 @@ enum Probe {
             // An Unreal project's name is the shipping executable's, before -Win64-Shipping.
             let project = URL(fileURLWithPath: exe).lastPathComponent
                 .replacingOccurrences(of: #"-(Win64|WinGDK)-Shipping\.exe$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            for user in users { places.append(user.appendingPathComponent("AppData/Local/\(project)/Saved/Logs")) }
-            places.append(game.folder.appendingPathComponent("\(project)/Saved/Logs"))
+            if validSegment(project) {
+                for user in users {
+                    let local = user.appendingPathComponent("AppData/Local", isDirectory: true)
+                    if let dir = contained(local.appendingPathComponent("\(project)/Saved/Logs", isDirectory: true), inside: local) {
+                        places.append(dir)
+                    }
+                }
+                if let dir = contained(game.folder.appendingPathComponent("\(project)/Saved/Logs", isDirectory: true), inside: game.folder) {
+                    places.append(dir)
+                }
+            }
         }
         // Unity writes to LocalLow/<company>/<product>, which app.info names.
         for data in (try? fm.contentsOfDirectory(at: game.folder, includingPropertiesForKeys: nil)) ?? []
         where data.lastPathComponent.hasSuffix("_Data") {
-            let info = ((try? String(contentsOf: data.appendingPathComponent("app.info"), encoding: .utf8)) ?? "")
-                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard info.count >= 2, !info[0].isEmpty, !info[1].isEmpty else { continue }
-            for user in users { places.append(user.appendingPathComponent("AppData/LocalLow/\(info[0])/\(info[1])")) }
+            let infoURL = data.appendingPathComponent("app.info")
+            guard let values = try? infoURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, (values.fileSize ?? 4097) <= 4096,
+                  let raw = try? String(contentsOf: infoURL, encoding: .utf8) else { continue }
+            let info = raw.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard info.count >= 2, validSegment(info[0]), validSegment(info[1]) else { continue }
+            for user in users {
+                let localLow = user.appendingPathComponent("AppData/LocalLow", isDirectory: true)
+                let candidate = localLow.appendingPathComponent(info[0], isDirectory: true)
+                    .appendingPathComponent(info[1], isDirectory: true)
+                if let dir = contained(candidate, inside: localLow) {
+                    places.append(dir)
+                }
+            }
         }
-        let logs = places.flatMap { dir in
-            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-                .filter { $0.pathExtension.lowercased() == "log" }
+        let logs = places.flatMap { dir -> [URL] in
+            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? [])
+                .compactMap { url in
+                    guard url.pathExtension.lowercased() == "log",
+                          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                          let resolved = contained(url, inside: dir) else { return nil }
+                    return resolved
+                }
         }
         guard let newest = logs.max(by: {
             ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
                 < ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
-        }), let data = try? Data(contentsOf: newest) else { return nil }
-        let text = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-            .suffix(lines).joined(separator: "\n")
-        return (newest.lastPathComponent, text)
+        }), let handle = try? FileHandle(forReadingFrom: newest) else { return nil }
+        defer { try? handle.close() }
+        let cap = UInt64(FixReport.logTail)
+        guard let size = try? handle.seekToEnd() else { return nil }
+        let truncated = size > cap
+        do {
+            try handle.seek(toOffset: truncated ? size - cap : 0)
+            guard let data = try handle.read(upToCount: FixReport.logTail) else { return nil }
+            var all = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+            if truncated, !all.isEmpty { all.removeFirst() }
+            let text = all.suffix(lines).joined(separator: "\n")
+            return (newest.lastPathComponent, text)
+        } catch { return nil }
     }
 
     // MARK: The report

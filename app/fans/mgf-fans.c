@@ -44,6 +44,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -577,12 +578,28 @@ static int launchctl(const char *verb, const char *what) {
   return pid < 0 || waitpid(pid, &status, 0) < 0 ? -1 : WEXITSTATUS(status);
 }
 
+static int ensure_dir(const char *path) {
+  char buf[1024];
+  if (snprintf(buf, sizeof buf, "%s", path) >= (int)sizeof buf) return -1;
+  for (char *p = buf + 1; *p; p++) {
+    if (*p != '/') continue;
+    *p = 0;
+    if (mkdir(buf, 0755) && errno != EEXIST) return -1;
+    *p = '/';
+  }
+  if (mkdir(buf, 0755) && errno != EEXIST) return -1;
+  struct stat st;
+  return !stat(buf, &st) && S_ISDIR(st.st_mode) ? 0 : -1;
+}
+
 // MGF_FANS_PREFIX stands in for / in the tests, where nothing is started.
 static int install(const char *self, int remove_it) {
   const char *prefix = getenv("MGF_FANS_PREFIX");
-  char bin[1024], plist[1024], tmp[1100];
-  snprintf(bin, sizeof bin, "%s/Library/PrivilegedHelperTools/" LABEL, prefix ? prefix : "");
-  snprintf(plist, sizeof plist, "%s/Library/LaunchDaemons/" LABEL ".plist", prefix ? prefix : "");
+  char bin_dir[1024], plist_dir[1024], bin[1024], plist[1024], tmp[1100];
+  snprintf(bin_dir, sizeof bin_dir, "%s/Library/PrivilegedHelperTools", prefix ? prefix : "");
+  snprintf(plist_dir, sizeof plist_dir, "%s/Library/LaunchDaemons", prefix ? prefix : "");
+  snprintf(bin, sizeof bin, "%s/" LABEL, bin_dir);
+  snprintf(plist, sizeof plist, "%s/" LABEL ".plist", plist_dir);
   if (!prefix) launchctl("bootout", plist);
   if (remove_it) {
     if (!prefix && !set_auto()) {
@@ -592,6 +609,10 @@ static int install(const char *self, int remove_it) {
     }
     unlink(bin); unlink(plist);
     return 0;
+  }
+  if (ensure_dir(bin_dir) || ensure_dir(plist_dir)) {
+    fprintf(stderr, "cannot create helper directories\n");
+    return 1;
   }
   FILE *in = fopen(self, "rb");
   snprintf(tmp, sizeof tmp, "%s.new", bin);

@@ -608,17 +608,87 @@ struct PadStore: Codable, Equatable {
         logInode = try c.decodeIfPresent(UInt64.self, forKey: .logInode) ?? 0
     }
 
-    static func load() -> PadStore {
-        guard let data = try? Data(contentsOf: file),
-              let store = try? JSONDecoder().decode(PadStore.self, from: data) else { return PadStore() }
-        return store
+    private static func loadUnlocked() throws -> PadStore {
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT { return PadStore() }
+            throw FileLock.Failure.open(file.path, errno)
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= 64 * 1024 * 1024 else {
+            throw FileLock.Failure.io(file.path, errno != 0 ? errno : EFTYPE)
+        }
+        let total = Int(st.st_size)
+        var data = Data(count: total)
+        var offset = 0
+        let ok = data.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return total == 0 }
+            while offset < total {
+                let n = read(fd, base.advanced(by: offset), total - offset)
+                if n > 0 { offset += n }
+                else if n == 0 { return false }
+                else if errno == EINTR { continue }
+                else { return false }
+            }
+            return true
+        }
+        guard ok else {
+            throw FileLock.Failure.io(file.path, errno != 0 ? errno : EIO)
+        }
+        return try JSONDecoder().decode(PadStore.self, from: data)
     }
 
-    func save() {
-        try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+    static func load() throws -> PadStore {
+        try FileLock.withExclusiveLock(for: file) {
+            try loadUnlocked()
+        }
+    }
+
+    private func saveUnlocked() throws {
+        var st = stat()
+        if lstat(PadStore.file.path, &st) == 0 || errno != ENOENT {
+            _ = try PadStore.loadUnlocked()
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(self) { try? data.write(to: PadStore.file, options: .atomic) }
+        let data = try encoder.encode(self)
+        try FileLock.atomicWrite(data, to: PadStore.file)
+    }
+
+    func save() throws {
+        try FileLock.withExclusiveLock(for: PadStore.file) {
+            try saveUnlocked()
+        }
+    }
+
+    @discardableResult
+    static func update(_ mutate: (inout PadStore) throws -> Void) throws -> PadStore {
+        try FileLock.withExclusiveLock(for: file) {
+            var current = try loadUnlocked()
+            try mutate(&current)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(current)
+            try FileLock.atomicWrite(data, to: file)
+            return current
+        }
+    }
+
+    @discardableResult
+    static func updateAsync(_ mutate: @Sendable @escaping (inout PadStore) throws -> Void) async throws -> PadStore {
+        try await FileLock.withExclusiveLockAsync(for: file) {
+            var current = try loadUnlocked()
+            try mutate(&current)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(current)
+            try FileLock.atomicWrite(data, to: file)
+            return current
+        }
     }
 
     /// What a game gets without options of its own: its preset, over what the
@@ -640,19 +710,36 @@ struct PadStore: Codable, Equatable {
     }
 
     /// Asks the store about each installed game it has not answered for yet.
-    /// Returns whether anything was learned.
+    /// HTTP requests run outside any file lock; learned entries are merged under lock.
     mutating func learnStore(_ installed: [InstalledGame]) async -> Bool {
-        var learned = false
+        let candidates = installed.filter {
+            $0.isSteam && !$0.nonSteam && games[$0.appid]?.dualSense == nil && games[$0.appid]?.storeUnknown != true
+        }
+        var updates: [(appid: String, name: String, answer: SteamStore.Answer)] = []
         // Neither Steam shortcuts nor local CrossOver games have store pages.
-        for game in installed where game.isSteam && !game.nonSteam && games[game.appid]?.dualSense == nil && games[game.appid]?.storeUnknown != true {
+        for game in candidates {
             // No answer: the network is down or the store is busy; ask again next time.
             guard let answer = await SteamStore.dualSense(game.appid) else { break }
-            var entry = games[game.appid] ?? PadGame(name: game.name)
-            if answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = answer == .yes }
-            games[game.appid] = entry
-            learned = true
+            updates.append((game.appid, game.name, answer))
         }
-        return learned
+        guard !updates.isEmpty else { return false }
+        for item in updates {
+            var entry = games[item.appid] ?? PadGame(name: item.name)
+            if item.answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = item.answer == .yes }
+            games[item.appid] = entry
+        }
+        if PadStore.exists {
+            let pending = updates
+            guard let merged = try? await PadStore.updateAsync({ current in
+                for item in pending {
+                    var entry = current.games[item.appid] ?? PadGame(name: item.name)
+                    if item.answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = item.answer == .yes }
+                    current.games[item.appid] = entry
+                }
+            }) else { return false }
+            self = merged
+        }
+        return true
     }
 
     /// pad.conf for every game, and pad.d/<app id>.conf for each game whose
@@ -1048,8 +1135,9 @@ enum LocalBottleProfiles {
 
     /// Removes only an intact owned pair, preserving all unrelated configuration.
     static func configuration(_ original: String, profile: String?) throws -> String {
-        let newline = original.contains("\r\n") ? "\r\n" : "\n"
-        var lines = original.components(separatedBy: newline)
+        let hadCRLF = original.contains("\r\n")
+        let newline = (hadCRLF && !original.replacingOccurrences(of: "\r\n", with: "").contains("\n")) ? "\r\n" : "\n"
+        var lines = original.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var index = 0
         while index < lines.count {
             if lines[index].hasPrefix(marker) {
@@ -1092,11 +1180,50 @@ enum LocalBottleProfiles {
         return lines.joined(separator: newline)
     }
 
+    private static func hasSteamGames(in bottle: URL, games: [InstalledGame]) -> Bool {
+        let bottlePath = bottle.resolvingSymlinksInPath().path
+        for game in games where game.isSteam {
+            if let assigned = (game.bottle ?? game.executable.flatMap { Self.bottle(containing: $0) })?.resolvingSymlinksInPath().path,
+               assigned == bottlePath {
+                return true
+            }
+        }
+        let fm = FileManager.default
+        func hasManifest(in steamapps: URL) -> Bool {
+            ((try? fm.contentsOfDirectory(atPath: steamapps.path)) ?? [])
+                .contains { $0.hasPrefix("appmanifest_") && $0.hasSuffix(".acf") }
+        }
+        for programFiles in ["Program Files (x86)", "Program Files"] {
+            let steam = bottle.appendingPathComponent("drive_c/\(programFiles)/Steam")
+            if hasManifest(in: steam.appendingPathComponent("steamapps")) { return true }
+            let vdf = steam.appendingPathComponent("config/libraryfolders.vdf")
+            if let text = try? String(contentsOf: vdf, encoding: .utf8) {
+                for raw in Libraries.paths(in: text) {
+                    if let library = Libraries.translate(raw, inBottle: bottle),
+                       hasManifest(in: library.appendingPathComponent("steamapps")) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /// Reconciles persisted identities too, so resetting/removing a profile undoes
     /// its owned environment entry. Existing Wine sessions pick it up after exit.
     static func sync(store: PadStore, games: [InstalledGame], bottles: [URL]) -> [String: String] {
-        let lock = InstallLock()
+        guard let lock = try? InstallLock.acquireSync() else { return [:] }
         defer { lock.release() }
+        return syncUnlocked(store: store, games: games, bottles: bottles)
+    }
+
+    static func syncAsync(store: PadStore, games: [InstalledGame], bottles: [URL]) async -> [String: String] {
+        guard let lock = try? await InstallLock.acquire() else { return [:] }
+        defer { lock.release() }
+        return syncUnlocked(store: store, games: games, bottles: bottles)
+    }
+
+    private static func syncUnlocked(store: PadStore, games: [InstalledGame], bottles: [URL]) -> [String: String] {
         var byBottle: [String: [InstalledGame]] = [:]
         var notes: [String: String] = [:]
         for game in games where !game.isSteam {
@@ -1104,12 +1231,13 @@ enum LocalBottleProfiles {
                 notes[game.appid] = "No containing CrossOver bottle found. Use Launch to choose one."
                 continue
             }
-            byBottle[bottle.path, default: []].append(game)
+            byBottle[bottle.resolvingSymlinksInPath().path, default: []].append(game)
         }
         let roots = Set(bottles.map { $0.resolvingSymlinksInPath().path }).union(byBottle.keys)
         for path in roots {
             let bottle = URL(fileURLWithPath: path, isDirectory: true)
             let local = byBottle[path] ?? []
+            let sharedWithSteam = hasSteamGames(in: bottle, games: games)
             let configured = local.filter { game in
                 guard let entry = store.games[game.appid] else { return false }
                 return !entry.options.isEmpty || entry.diagnose
@@ -1117,8 +1245,8 @@ enum LocalBottleProfiles {
             let file = bottle.appendingPathComponent("cxbottle.conf")
             do {
                 let original = try String(contentsOf: file, encoding: .utf8)
-                let profile = configured.count == 1 ? configured[0].appid : nil
-                // Ambiguous bottles have no persisted profile: never keep an old winner.
+                let profile = (!sharedWithSteam && configured.count == 1) ? configured[0].appid : nil
+                // Ambiguous or Steam-shared bottles have no persisted profile: never keep an old winner.
                 let updated = try configuration(original, profile: profile)
                 if updated != original {
                     guard (try String(contentsOf: file, encoding: .utf8)) == original else {
@@ -1127,7 +1255,9 @@ enum LocalBottleProfiles {
                     try updated.write(to: file, atomically: true, encoding: .utf8)
                 }
                 for game in local {
-                    if configured.count > 1 {
+                    if sharedWithSteam {
+                        notes[game.appid] = "This bottle also contains Steam games. Normal launches keep Steam's per-game profiles; use a separate bottle for this local game."
+                    } else if configured.count > 1 {
                         notes[game.appid] = "Multiple configured profiles share this bottle. Normal launches cannot choose between them; use separate bottles."
                     } else if profile == game.appid {
                         notes[game.appid] = "Profile enabled for normal CrossOver launches. Fully quit this bottle before the next launch."

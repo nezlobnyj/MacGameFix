@@ -39,15 +39,21 @@ final class Model: ObservableObject {
     @Published var busy = false {
         didSet {
             WindowApp.busy = busy
-            // A look that was asked for while something else ran (scan) starts once that ends.
-            if !busy && scanWaits {
-                scanWaits = false
-                Task { @MainActor in self.scan() }
+            // A look that was asked for while something else ran starts once that ends.
+            if !busy {
+                if scanWaits {
+                    scanWaits = false
+                    Task { @MainActor in self.scan() }
+                } else if scanEngineWaits {
+                    scanEngineWaits = false
+                    Task { @MainActor in self.scanEngine() }
+                }
             }
         }
     }
-    /// A look at the games was asked for while the window was busy: it runs when it is free.
+    /// A look at the games or engines was asked for while the window was busy: it runs when it is free.
     private var scanWaits = false
+    private var scanEngineWaits = false
     @Published var status = ""
     /// How far the installer that is running says it is, from 0 to 1; nil for one that does not say.
     @Published var progress: Double?
@@ -102,7 +108,7 @@ final class Model: ObservableObject {
     /// The CrossOver builds the Wine modules' catalog carries modules for.
     @Published var engineBuilds: [EngineBuild] = []
     /// The Game Feel tab's options, observations and presets.
-    @Published var pad = PadStore.load()
+    @Published var pad = (try? PadStore.load()) ?? PadStore()
     @Published var padGames: [InstalledGame] = []
     @Published var localProfileNotes: [String: String] = [:]
     /// The shared installed library for Report, and the fix the catalog has
@@ -128,12 +134,15 @@ final class Model: ObservableObject {
     /// Posted when a setting the menu bar shows changes.
     static let settingsNotification = Notification.Name("io.github.macgamefix.settings")
 
+    func mutateSettings(_ change: (inout AutoSettings) -> Void) {
+        settings = AutoSettings.update(change)
+    }
+
     init() {
         AWDL.start()
         loadCatalog()
         refreshEvents()
-        settings.seen = Date()
-        settings.save()
+        mutateSettings { $0.seen = Date() }
         DistributedNotificationCenter.default().postNotificationName(Self.seenNotification, object: nil,
                                                                      deliverImmediately: true)
         // A moved app leaves the agent pointing at the old place, and an older
@@ -192,8 +201,7 @@ final class Model: ObservableObject {
 
     /// Stops keeping a game whose folder is gone.
     func forget(_ line: KeptLine) {
-        settings.kept.removeAll { $0.key == line.key }
-        settings.save()
+        mutateSettings { $0.kept.removeAll { $0.key == line.key } }
         refreshEvents()
     }
 
@@ -207,12 +215,13 @@ final class Model: ObservableObject {
         // Keeping a fix that changes a macOS game's app lets the agent change
         // the app in the background, so it is asked about as installing is.
         if on, hit.game.inApp, !isKept(hit), !confirmGameApps([hit], keep: true) { objectWillChange.send(); return }
-        settings.kept.removeAll { $0.key == hit.key }
-        if on {
-            settings.kept.append(KeptGame(name: hit.game.name, folder: hit.folder.path,
-                                          prefixes: hit.game.needsPrefix ? hit.chosen.map(\.path.path) : []))
+        mutateSettings {
+            $0.kept.removeAll { $0.key == hit.key }
+            if on {
+                $0.kept.append(KeptGame(name: hit.game.name, folder: hit.folder.path,
+                                        prefixes: hit.game.needsPrefix ? hit.chosen.map(\.path.path) : []))
+            }
         }
-        settings.save()
         refreshEvents()
         if on && !agentOn { setAgent(true) }
     }
@@ -225,9 +234,13 @@ final class Model: ObservableObject {
         guard let i = hits.firstIndex(where: { $0.id == hit.id }) else { return }
         hits[i].chosen = hits[i].prefixes.filter { $0 == prefix ? on : hits[i].chosen.contains($0) }
         if !hits[i].selectable { hits[i].selected = false }
-        if let k = settings.kept.firstIndex(where: { $0.key == hit.key }) {
-            settings.kept[k].prefixes = hits[i].chosen.map(\.path.path)
-            settings.save()
+        let chosenPaths = hits[i].chosen.map(\.path.path)
+        if settings.kept.contains(where: { $0.key == hit.key }) {
+            mutateSettings {
+                if let k = $0.kept.firstIndex(where: { $0.key == hit.key }) {
+                    $0.kept[k].prefixes = chosenPaths
+                }
+            }
         }
         let id = hit.id
         Task {
@@ -238,8 +251,7 @@ final class Model: ObservableObject {
     }
 
     func setBatteryIcon(_ icon: String) {
-        settings.batteryIcon = icon
-        settings.save()
+        mutateSettings { $0.batteryIcon = icon }
         DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
                                                                      deliverImmediately: true)
         objectWillChange.send()
@@ -247,23 +259,24 @@ final class Model: ObservableObject {
 
     /// Game Mode for CrossOver's games: the bundles and links put in place, or taken away.
     func setGameMode(_ on: Bool) {
-        settings.gameMode = on
-        settings.save()
+        mutateSettings { $0.gameMode = on }
         objectWillChange.send()
         Task {
-            let line = await Task.detached { () -> String in
-                if !on { GameMode.remove(); return "" }
-                GameMode.keep()
-                return GameMode.coverage()
-            }.value
+            let line: String
+            if !on {
+                await GameMode.removeAsync()
+                line = ""
+            } else {
+                _ = await GameMode.keepAsync()
+                line = GameMode.coverage()
+            }
             gameModeLine = line
         }
     }
 
     /// The fan helper, installed (or brought up to date) or removed: macOS asks for the password.
     func setAWDL(_ on: Bool) {
-        settings.suppressAWDL = on
-        settings.save()
+        mutateSettings { $0.suppressAWDL = on }
         AWDL.refresh()
         if on && !AWDL.helperInstalled {
             repairAWDL()
@@ -299,8 +312,7 @@ final class Model: ObservableObject {
     /// Each game's compiled shaders kept whole, or left as macOS writes them. On, the games that are
     /// closed are done at once; the agent does the rest as each game closes.
     func setShaderCache(_ on: Bool) {
-        settings.shaderCache = on
-        settings.save()
+        mutateSettings { $0.shaderCache = on }
         objectWillChange.send()
         refreshShaders(keep: on)
     }
@@ -316,8 +328,7 @@ final class Model: ObservableObject {
 
     /// Games lists the fixes still being tested too, or stops listing them.
     func setTestingFixes(_ on: Bool) {
-        settings.testingFixes = on
-        settings.save()
+        mutateSettings { $0.testingFixes = on }
         loadCatalog()
         // Off: the fixes being tested leave the list at once, and with them their rows and
         // the notice above the tabs that names a game whose fix is behind. The look below
@@ -329,8 +340,7 @@ final class Model: ObservableObject {
     }
 
     func setPadBattery(_ on: Bool) {
-        settings.padBattery = on
-        settings.save()
+        mutateSettings { $0.padBattery = on }
         DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
                                                                      deliverImmediately: true)
         objectWillChange.send()
@@ -370,12 +380,13 @@ final class Model: ObservableObject {
     }
 
     func setUpdateMode(_ mode: UpdateMode) {
-        settings.updates = mode != .off
-        settings.modulesUpdates = mode != .off
-        settings.appUpdates = mode != .off
-        settings.askFirst = mode == .ask
-        settings.modulesAskFirst = mode == .ask
-        settings.save()
+        mutateSettings {
+            $0.updates = mode != .off
+            $0.modulesUpdates = mode != .off
+            $0.appUpdates = mode != .off
+            $0.askFirst = mode == .ask
+            $0.modulesAskFirst = mode == .ask
+        }
         objectWillChange.send()
         if mode == .off { appOffer = nil; appReady = nil } else { lookForApp() }
     }
@@ -431,8 +442,7 @@ final class Model: ObservableObject {
 
     /// The agent reads the file at each pass, so the next one already goes by it.
     func setUpdateMinutes(_ minutes: Int) {
-        settings.updateMinutes = minutes
-        settings.save()
+        mutateSettings { $0.updateMinutes = minutes }
         objectWillChange.send()
     }
 
@@ -448,11 +458,12 @@ final class Model: ObservableObject {
             for kind in CatalogKind.allCases {
                 do {
                     let line = try await Updater.update(kind)
-                    var state = AgentState.load()
-                    state[keyPath: AgentState.offered(kind)] = 0
-                    state[keyPath: AgentState.line(kind)] = line
-                    state[keyPath: AgentState.checked(kind)] = Date()
-                    state.save()
+                    let checkedAt = Date()
+                    AgentState.update { state in
+                        state[keyPath: AgentState.offered(kind)] = 0
+                        state[keyPath: AgentState.line(kind)] = line
+                        state[keyPath: AgentState.checked(kind)] = checkedAt
+                    }
                     if line.hasPrefix("New") { taken.append(line) }
                 } catch {
                     failed.append("The \(kind.noun) could not be updated: \(error.localizedDescription).")
@@ -477,11 +488,10 @@ final class Model: ObservableObject {
     /// already found (its address is not kept), and at once when the user asks.
     func lookForApp(force: Bool = false) {
         guard force || settings.appUpdates else { return }
-        var state = AgentState.load()
+        let state = AgentState.load()
         // The MacGameFix that was waiting is this one now: it is no longer news.
         if !state.availableApp.isEmpty, state.waitingApp == nil {
-            state.note(app: nil, at: state.lastAppCheck)
-            state.save()
+            AgentState.update { $0.note(app: nil, at: $0.lastAppCheck) }
         }
         guard force || state.waitingApp != nil
                 || Date().timeIntervalSince(state.lastAppCheck) > settings.updateEvery else { return }
@@ -498,9 +508,8 @@ final class Model: ObservableObject {
         appLooking = true
         do {
             let offer = try await AppUpdate.check()
-            var state = AgentState.load()
-            state.note(app: offer, at: Date())
-            state.save()
+            let checkedAt = Date()
+            let state = AgentState.update { $0.note(app: offer, at: checkedAt) }
             lastLook = state.lastLook
             if offer != appOffer { appReady = nil }
             appOffer = offer
@@ -595,9 +604,9 @@ final class Model: ObservableObject {
             updateProbeGames(snapshot.entries)
             let gameMode = settings.gameMode
             await Task.detached {
-                PadExes.keep(libraries: snapshot.libraries, shortcuts: snapshot.shortcuts)
-                if gameMode { GameMode.keep(shortcuts: snapshot.shortcuts) }
+                _ = PadExes.keep(libraries: snapshot.libraries, shortcuts: snapshot.shortcuts)
             }.value
+            if gameMode { _ = await GameMode.keepAsync(shortcuts: snapshot.shortcuts) }
             // A game kept applied keeps the prefixes it was marked with, of those still there.
             for i in hits.indices where hits[i].game.needsPrefix {
                 if let kept = settings.kept.first(where: { $0.key == hits[i].key }) {
@@ -703,10 +712,11 @@ final class Model: ObservableObject {
                     else {
                         h.outcome = nil
                         if install && keep && h.keepable {
-                            settings.kept.removeAll { $0.key == h.key }
-                            settings.kept.append(KeptGame(name: h.game.name, folder: h.folder.path,
-                                prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : []))
-                            settings.save()
+                            mutateSettings {
+                                $0.kept.removeAll { $0.key == h.key }
+                                $0.kept.append(KeptGame(name: h.game.name, folder: h.folder.path,
+                                    prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : []))
+                            }
                             refreshEvents()
                             if !agentOn { setAgent(true) }
                         }
@@ -774,8 +784,7 @@ extension Model {
     /// Whether the agent keeps the improvement there from now on. Its switch in
     /// Improvements sets this and also installs or removes it (setEngineOn).
     func setEngineKept(_ row: EngineRow, _ on: Bool) {
-        settings.setKept(row.part, row.target.key, on)
-        settings.save()
+        mutateSettings { $0.setKept(row.part, row.target.key, on) }
         objectWillChange.send()
     }
 
@@ -1014,44 +1023,42 @@ extension Model {
 
     private func updatePadGames(_ games: [InstalledGame]) async {
         padGames = games
-        var store = PadStore.exists ? PadStore.load() : pad
-        var namesChanged = false
-        for game in games {
-            if var entry = store.games[game.appid], entry.name != game.name {
-                entry.name = game.name
-                store.games[game.appid] = entry
-                namesChanged = true
+        let nameLookup = Dictionary(games.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a })
+        var store: PadStore
+        do {
+            store = try await PadStore.updateAsync { current in
+                for game in games {
+                    if var entry = current.games[game.appid], entry.name != game.name {
+                        entry.name = game.name
+                        current.games[game.appid] = entry
+                    }
+                }
+                _ = current.absorbLog(names: { nameLookup })
             }
-        }
-        if store.absorbLog(names: { Dictionary(games.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a }) }) || namesChanged {
-            store.save()
+        } catch {
+            status = "Controller settings could not be read: \(error.localizedDescription)"
+            return
         }
         pad = store
-        localProfileNotes = LocalBottleProfiles.sync(store: store, games: games, bottles: Libraries.bottles())
+        localProfileNotes = await LocalBottleProfiles.syncAsync(store: store, games: games, bottles: Libraries.bottles())
         // What the store says of each game decides its XInput by default.
         if padAvailable, await store.learnStore(games) {
-            var fresh = PadStore.load()
-            for (appid, game) in store.games where game.dualSense != nil || game.storeUnknown {
-                var entry = fresh.games[appid] ?? PadGame(name: game.name)
-                entry.dualSense = game.dualSense
-                entry.storeUnknown = game.storeUnknown
-                fresh.games[appid] = entry
-            }
-            fresh.save()
-            fresh.writeConfig(presets: padPresets)
-            pad = fresh
+            store.writeConfig(presets: padPresets)
+            pad = store
         }
     }
 
     /// A change to the options: kept, and written for the modules at once. It
     /// starts from pad.json as it is, since the agent adds what it reads of the log.
     func setPad(_ change: (inout PadStore) -> Void) {
-        var store = PadStore.exists ? PadStore.load() : pad
-        change(&store)
-        store.save()
-        store.writeConfig(presets: padPresets)
-        pad = store
-        localProfileNotes = LocalBottleProfiles.sync(store: store, games: padGames, bottles: Libraries.bottles())
+        do {
+            let store = try PadStore.update(change)
+            store.writeConfig(presets: padPresets)
+            pad = store
+            localProfileNotes = LocalBottleProfiles.sync(store: store, games: padGames, bottles: Libraries.bottles())
+        } catch {
+            status = "Controller settings could not be saved: \(error.localizedDescription)"
+        }
     }
 
     /// The modules' diagnostics for one game, for a report.
@@ -1079,7 +1086,7 @@ extension Model {
     /// it, for settings that felt right to become a game's suggested ones.
     func padShare(_ game: InstalledGame) {
         guard savePadReport(game, as: "MacGameFix settings") else { return }
-        let store = PadStore.exists ? PadStore.load() : pad
+        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
         if let link = store.shareIssue(appid: game.appid, name: game.name, presets: padPresets) {
             NSWorkspace.shared.open(link)
         }
@@ -1090,7 +1097,7 @@ extension Model {
     /// shows, for the list of games played for vibration.
     func padVibrates(_ game: InstalledGame) {
         guard savePadReport(game, as: "MacGameFix vibration report") else { return }
-        let store = PadStore.exists ? PadStore.load() : pad
+        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
         let presets = padPresets, extra = LocalGames.folders
         let log = (try? String(contentsOf: PadStore.log, encoding: .utf8)) ?? ""
         Task {
@@ -1107,7 +1114,7 @@ extension Model {
     /// Saves a game's report where the user chooses and shows it in the Finder;
     /// false if the user cancels or it could not be written.
     private func savePadReport(_ game: InstalledGame, as kind: String) -> Bool {
-        let store = PadStore.exists ? PadStore.load() : pad
+        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
         let text = store.report(appid: game.appid, name: game.name, presets: padPresets,
                                 engines: engineRows.map { ("\($0.target.name) — \($0.part.short)", $0.target.build, engineStateLine($0)) })
         return saveReport(text, as: kind, for: game.name)
@@ -1224,7 +1231,8 @@ extension Model {
 
     /// Finds the CrossOver apps and runners and asks the installer about each.
     func scanEngine() {
-        guard !busy else { return }
+        guard !busy else { scanEngineWaits = true; return }
+        scanEngineWaits = false
         busy = true
         status = "Looking at CrossOver and the NotProton runners…"
         Task {
@@ -1236,10 +1244,8 @@ extension Model {
             status = found.isEmpty ? "No CrossOver or NotProton runner found." : "\(found.count) CrossOver install(s) found."
             // Game Mode's links, put back here too for anyone who keeps the agent off.
             if settings.gameMode {
-                gameModeLine = await Task.detached { () -> String in
-                    GameMode.keep()
-                    return GameMode.coverage()
-                }.value
+                _ = await GameMode.keepAsync()
+                gameModeLine = GameMode.coverage()
             }
             // Once a launch: whether macOS lets this app change the CrossOver apps the
             // modules are kept in. A refusal shows macOS's own notification, and the
@@ -1386,7 +1392,7 @@ struct UpdateBanner: View {
                     Text(verbatim: model.noticeLine)
                 }
                 Spacer()
-                if let page = model.appOffer?.page {
+                if let page = AppUpdate.allowedPage(model.appOffer?.page) {
                     Button("What's New") { NSWorkspace.shared.open(page) }
                 }
                 switch step {
@@ -1859,7 +1865,7 @@ struct EngineView: View {
             Section {
                 Toggle("Also into runners for new CrossOver builds", isOn: Binding(
                     get: { model.settings.modulesNewBuilds },
-                    set: { model.settings.modulesNewBuilds = $0; model.settings.save(); model.objectWillChange.send() }))
+                    set: { on in model.mutateSettings { $0.modulesNewBuilds = on }; model.objectWillChange.send() }))
                     .help("With updates on Automatic: when NotProton adds a runner for a new CrossOver build and "
                           + "there are modules for it, each improvement goes there too, once a runner that is on has it.")
                 HStack {
@@ -3085,12 +3091,44 @@ struct SettingsView: View {
 @MainActor
 enum AppLifetime {
     static let quitNotification = Notification.Name("io.github.macgamefix.quit-all")
+    static let instanceGeneration = UUID().uuidString
     static var quitting = false
+    /// True during `AppUpdate.relaunch` so the exiting old window never broadcasts
+    /// `quit-all` to a newly bootstrapped `MenuBarAgent`.
+    static var relaunching = false
+
     static func quitPeers() {
-        guard !quitting else { return }
+        guard !quitting && !relaunching else { return }
         quitting = true
-        DistributedNotificationCenter.default().postNotificationName(quitNotification, object: nil,
-                                                                      userInfo: nil, deliverImmediately: true)
+        DistributedNotificationCenter.default().postNotificationName(
+            quitNotification,
+            object: nil,
+            userInfo: [
+                "senderPID": Int(ProcessInfo.processInfo.processIdentifier),
+                "generation": instanceGeneration,
+                "sentAt": Date().timeIntervalSince1970,
+                "version": Catalog.appVersion,
+            ],
+            deliverImmediately: true
+        )
+    }
+
+    static func shouldHonorQuitNotification(_ notification: Notification, processStartedAt: Date) -> Bool {
+        guard !relaunching else { return false }
+        let info = notification.userInfo
+        if let senderPID = info?["senderPID"] as? Int,
+           senderPID == Int(ProcessInfo.processInfo.processIdentifier) {
+            return false
+        }
+        if let generation = info?["generation"] as? String,
+           generation == instanceGeneration {
+            return false
+        }
+        if let sentAt = info?["sentAt"] as? TimeInterval,
+           sentAt < processStartedAt.timeIntervalSince1970 {
+            return false
+        }
+        return true
     }
 }
 
@@ -3100,7 +3138,7 @@ final class WindowApp: NSObject, NSApplicationDelegate {
         didSet {
             if !busy && quitWaiting {
                 quitWaiting = false
-                if quitAllWhenDone { AppLifetime.quitPeers() }
+                if quitAllWhenDone && !AppLifetime.relaunching { AppLifetime.quitPeers() }
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
@@ -3108,11 +3146,14 @@ final class WindowApp: NSObject, NSApplicationDelegate {
     private static var quitWaiting = false
     private static var closingLastWindow = false
     private static var quitAllWhenDone = false
+    private let startedAt = Date()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let start = startedAt
         DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
-                                                            queue: .main) { _ in
+                                                            queue: .main) { note in
             MainActor.assumeIsolated {
+                guard AppLifetime.shouldHonorQuitNotification(note, processStartedAt: start) else { return }
                 AppLifetime.quitting = true
                 NSApp.terminate(nil)
             }
@@ -3127,11 +3168,12 @@ final class WindowApp: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let windowClose = Self.closingLastWindow
         Self.closingLastWindow = false
+        let notifyPeers = !windowClose && !AppLifetime.relaunching
         guard Self.busy else {
-            if !windowClose { AppLifetime.quitPeers() }
+            if notifyPeers { AppLifetime.quitPeers() }
             return .terminateNow
         }
-        Self.quitAllWhenDone = Self.quitAllWhenDone || !windowClose
+        Self.quitAllWhenDone = Self.quitAllWhenDone || notifyPeers
         Self.quitWaiting = true
         return .terminateLater
     }
@@ -3264,11 +3306,11 @@ enum Entry {
             // What the Game Feel tab does on a change: the log read, the store
             // asked about each game, pad.json kept, pad.conf and pad.d/ written.
             wait {
-                var store = PadStore.load()
                 let installed = SteamGames.installed()
-                store.absorbLog(names: { Dictionary(installed.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a }) })
+                let nameLookup = Dictionary(installed.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a })
+                guard var store = try? PadStore.update({ _ = $0.absorbLog(names: { nameLookup }) }) else { return 1 }
                 _ = await store.learnStore(installed)
-                store.save()
+                try? store.save()
                 store.writeConfig(presets: PadPresets.load())
                 PadExes.keep()
                 print("pad.conf and \((try? FileManager.default.contentsOfDirectory(atPath: PadStore.perGame.path).count) ?? 0) per-game file(s) written")
@@ -3282,7 +3324,7 @@ enum Entry {
         }
         if args.contains("--pad-report") {
             // Each game the options or the log know: what it gets and what was seen.
-            let store = PadStore.load(), presets = PadPresets.load()
+            let store = (try? PadStore.load()) ?? PadStore(), presets = PadPresets.load()
             print("every game | " + store.defaults.lines.joined(separator: " "))
             for appid in Set(store.games.keys).union(presets.keys).sorted() {
                 let seen = (store.games[appid]?.seen.keys.sorted() ?? []).map(\.rawValue).joined(separator: ",")
@@ -3365,7 +3407,7 @@ enum Entry {
             wait {
                 var engines: [(name: String, build: String, state: String)] = []
                 for t in Engine.targets() { engines.append((t.name, t.build, await Engine.status(t, catalog: dir).label)) }
-                let store = PadStore.load()
+                let store = (try? PadStore.load()) ?? PadStore()
                 let name = store.games[appid]?.name ?? SteamGames.installed().first { $0.appid == appid }?.name ?? appid
                 try? store.report(appid: appid, name: name, presets: PadPresets.load(), engines: engines)
                     .write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
@@ -3425,14 +3467,14 @@ enum Entry {
         }
         if let appid = value("--pad-share-url") {
             // The settings form Share These Settings opens for a game, for the tests.
-            let store = PadStore.load()
+            let store = (try? PadStore.load()) ?? PadStore()
             let name = store.games[appid]?.name ?? SteamGames.installed().first { $0.appid == appid }?.name ?? appid
             print(store.shareIssue(appid: appid, name: name, presets: PadPresets.load())?.absoluteString ?? "")
             exit(0)
         }
         if let appid = value("--pad-vibrates-url") {
             // The form It Vibrates opens for a game, for the tests.
-            let store = PadStore.load()
+            let store = (try? PadStore.load()) ?? PadStore()
             let name = store.games[appid]?.name ?? SteamGames.installed().first { $0.appid == appid }?.name ?? appid
             let library = ProbeGames.all().first { $0.appid == appid }.flatMap { Probe.look($0).padLibrary }
             let log = (try? String(contentsOf: PadStore.log, encoding: .utf8)) ?? ""
@@ -3440,6 +3482,7 @@ enum Entry {
                                       log: log)?.absoluteString ?? "")
             exit(0)
         }
+        #if DEBUG
         if let root = value("--engine-install") ?? value("--engine-remove") {
             // One CrossOver, by the folder that holds lib/wine, for the tests; --part controls|rosetta
             // for one improvement, every one without it.
@@ -3454,9 +3497,9 @@ enum Entry {
                 let code = await Engine.run(target, part: part, catalog: dir, remove ? ["--restore"] : []) { print($0) }
                 // As from the window: what is put in is kept, what is taken out is left alone.
                 if code == 0 {
-                    var settings = AutoSettings.load()
-                    for p in part.map({ [$0] }) ?? EnginePart.allCases { settings.setKept(p, target.key, !remove) }
-                    settings.save()
+                    AutoSettings.update { settings in
+                        for p in part.map({ [$0] }) ?? EnginePart.allCases { settings.setKept(p, target.key, !remove) }
+                    }
                 }
                 return code
             }
@@ -3474,6 +3517,7 @@ enum Entry {
                 }
             }
         }
+        #endif
         if let path = value("--new-signing-key") {
             // A publisher's key: the private half to the file, the public half
             // printed, for Updater.publicKey.

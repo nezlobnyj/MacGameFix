@@ -90,17 +90,39 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
     private var timer: Timer?
     private var batteryTimer: Timer?
-    private var looking = false
+    private var termSource: DispatchSourceSignal?
+    private(set) var looking = false
+    private(set) var quitWaiting = false
     private var lastLook: Date?
+    private let startedAt = Date()
+    private let bundleFD: Int32 = open(Bundle.main.bundleURL.path, O_RDONLY | O_CLOEXEC)
+    var deferAppKitReplyForTesting = false
+    var onTerminateReply: ((Bool) -> Void)?
+
+    deinit {
+        if bundleFD >= 0 { close(bundleFD) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Launch Services can override the pre-run policy during startup.
         // Reassert it after launch so the background agent never owns a Dock icon.
         NSApp.setActivationPolicy(.accessory)
+        let start = startedAt
         DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
-                                                            queue: .main) { _ in
+                                                            queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard AppLifetime.shouldHonorQuitNotification(note, processStartedAt: start) else { return }
+                AppLifetime.quitting = true
+                NSApp.terminate(nil)
+            }
+        }
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler {
             MainActor.assumeIsolated { NSApp.terminate(nil) }
         }
+        source.resume()
+        termSource = source
         AWDL.start()
         Notifier.start()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -154,16 +176,59 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Steam has not changed it; `updates` asks now for everything the releases
     /// bring, takes the newer catalogs, and says in one notification how it stands.
     func look(everything: Bool = false, updates: Bool = false) {
-        guard !looking else { return }
-        looking = true
-        Task {
+        runPass {
             let events = await Agent.pass(notify: true, everything: everything, updateNow: updates, modulesNow: updates,
                                           appNow: updates)
             for e in events { print("\(e.date) \(e.game): \(e.message)") }
             if updates { Notifier.post(AgentEvent(date: Date(), game: "", message: AgentState.load().updateSummary, failed: false)) }
+        }
+    }
+
+    func performPassForTesting(_ work: @escaping @MainActor () async -> Void) {
+        runPass(work)
+    }
+
+    private func runPass(_ work: @escaping @MainActor () async -> Void) {
+        guard !looking, !quitWaiting else { return }
+        looking = true
+        Task {
+            await work()
             lastLook = Date()
             looking = false
-            refreshIcon()
+            if !quitWaiting { refreshIcon() }
+            completePendingTerminationIfIdle()
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        timer?.invalidate()
+        timer = nil
+        batteryTimer?.invalidate()
+        batteryTimer = nil
+        if looking || InstallLock.isHeldInProcess {
+            quitWaiting = true
+            InstallLock.notifyWhenReleasedInProcess { [weak self] in
+                Task { @MainActor in
+                    self?.completePendingTerminationIfIdle()
+                }
+            }
+            return .terminateLater
+        }
+        termSource?.cancel()
+        termSource = nil
+        return .terminateNow
+    }
+
+    private func completePendingTerminationIfIdle() {
+        guard quitWaiting, !looking, !InstallLock.isHeldInProcess else { return }
+        quitWaiting = false
+        termSource?.cancel()
+        termSource = nil
+        let callback = onTerminateReply
+        onTerminateReply = nil
+        callback?(true)
+        if !deferAppKitReplyForTesting {
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
     }
 
@@ -275,9 +340,36 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openReview() { openWindow(review: true) }
     /// Quitting from the menu bar quits the app: the window, its own process of
     /// this bundle, is asked to quit too (one that is installing finishes first).
-    @objc private func quit() {
+    @objc func quit() {
         AppLifetime.quitPeers()
         NSApp.terminate(nil)
+    }
+
+    static func resolveBundleURL(bundleFD: Int32,
+                                 bundleURL: URL = Bundle.main.bundleURL,
+                                 fallbackCandidates: [URL]? = nil) -> URL {
+        let fm = FileManager.default
+        func isValidBundle(_ url: URL) -> Bool {
+            !url.path.contains("/.Trash/")
+                && fm.isExecutableFile(atPath: url.appendingPathComponent("Contents/MacOS/MacGameFix").path)
+        }
+        if bundleFD >= 0 {
+            var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            if fcntl(bundleFD, F_GETPATH, &buf) == 0 {
+                let movedURL = URL(fileURLWithPath: String(cString: buf), isDirectory: true)
+                if isValidBundle(movedURL) { return movedURL }
+            }
+        }
+        if isValidBundle(bundleURL) { return bundleURL }
+        let defaults: [URL] = [
+            URL(fileURLWithPath: "/Applications/MacGameFix.app", isDirectory: true),
+            Paths.home.appendingPathComponent("Applications/MacGameFix.app", isDirectory: true),
+        ] + (NSWorkspace.shared.urlForApplication(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "io.github.macgamefix")
+            .map { [$0] } ?? [])
+        for candidate in fallbackCandidates ?? defaults where isValidBundle(candidate) {
+            return candidate
+        }
+        return bundleURL
     }
 
     /// The window is the app run plainly: a second process of this bundle,
@@ -293,7 +385,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         config.arguments = review ? ["--review"] : []
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+        NSWorkspace.shared.openApplication(at: Self.resolveBundleURL(bundleFD: bundleFD), configuration: config)
     }
 }
 

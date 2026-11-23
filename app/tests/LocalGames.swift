@@ -1,3 +1,5 @@
+import AppKit
+import CryptoKit
 import Foundation
 
 @main struct LocalGamesTests {
@@ -245,6 +247,330 @@ import Foundation
         try fm.removeItem(at: shipping)
         precondition(definition.root(for: alternative) == nil, "an alternate executable alone must not satisfy the primary layout")
         print("Programs preference, shortcut patch matching, originating prefix, shared library and Steam deduplication tests passed.")
+
+        // Signed module catalog verification + stdin execution + fail-closed tamper & symlink tests.
+        let modRoot = root.appendingPathComponent("modules-test")
+        let modSrc = modRoot.appendingPathComponent("src")
+        let modOut = modRoot.appendingPathComponent("release")
+        let modRunner = modRoot.appendingPathComponent("crossover-27.0.0.41069-fex/CrossOver")
+        let sentinel = modRoot.appendingPathComponent("ran.sentinel")
+        try fm.createDirectory(at: modSrc, withIntermediateDirectories: true)
+        try fm.createDirectory(at: modRunner.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
+        let modScript = """
+        #!/bin/bash
+        HERE="$(cd "$(dirname "$0")" && pwd)"
+        [ -f "$HERE/engine-modules.json" ] || exit 11
+        [ -f "$HERE/engine-27.0.0.41069-x86_64-unix-winecoreaudio.so" ] || exit 12
+        touch "\(sentinel.path)"
+        echo "installed_ok"
+        """
+        try Data(modScript.utf8).write(to: modSrc.appendingPathComponent("engine-modules.sh"))
+        try Data("{\"builds\":[{\"build\":\"27.0.0.41069\",\"crossover\":\"Test\",\"wine\":\"11.17\",\"files\":{}}]}\n".utf8)
+            .write(to: modSrc.appendingPathComponent("engine-modules.json"))
+        try Data("stub".utf8).write(to: modSrc.appendingPathComponent("engine-27.0.0.41069-x86_64-unix-winecoreaudio.so"))
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let keyFile = modRoot.appendingPathComponent("signing.key")
+        try Data((signingKey.rawRepresentation.base64EncodedString() + "\n").utf8).write(to: keyFile)
+        let pubKey = signingKey.publicKey.rawRepresentation.base64EncodedString()
+        try Updater.makeRelease(.modules, from: modSrc, to: modOut, keyFile: keyFile, version: 4000000099,
+                                minimumApp: "0",
+                                names: ["engine-modules.sh", "engine-modules.json", "engine-27.0.0.41069-x86_64-unix-winecoreaudio.so"])
+        _ = try await Updater.update(.modules, from: modOut, publicKey: pubKey)
+        let activeModules = Catalog.active(.modules)
+        let testTarget = EngineTarget(root: modRunner, build: "27.0.0.41069", name: "Test Runner",
+                                      app: nil, fex: false, release: "Preview 20261006")
+        let modLines = Collected()
+        let okCode = await Engine.run(testTarget, catalog: activeModules.dir, []) { modLines.add($0) }
+        precondition(okCode == 0 && fm.fileExists(atPath: sentinel.path) && modLines.all.contains("installed_ok"),
+                     "valid signed module catalog must execute via /bin/bash -s stdin pipe")
+
+        // 1-byte modification of engine-modules.sh in modules/current must fail closed before spawning /bin/bash.
+        try? fm.removeItem(at: sentinel)
+        let installedScript = Paths.modules.appendingPathComponent("current/engine-modules.sh").resolvingSymlinksInPath()
+        var modifiedData = try Data(contentsOf: installedScript)
+        modifiedData[modifiedData.count - 1] = 0x20
+        try modifiedData.write(to: installedScript)
+        let tamperLines = Collected()
+        let tamperCode = await Engine.run(testTarget, catalog: activeModules.dir, []) { tamperLines.add($0) }
+        precondition(tamperCode != 0 && !fm.fileExists(atPath: sentinel.path),
+                     "1-byte modification to engine-modules.sh must fail closed before spawning /bin/bash")
+
+        // Replacing engine-modules.sh with a symlink (even to identical valid bytes) must fail closed (O_NOFOLLOW).
+        let backupScript = modRoot.appendingPathComponent("valid-copy.sh")
+        try Data(modScript.utf8).write(to: backupScript)
+        try fm.removeItem(at: installedScript)
+        try fm.createSymbolicLink(at: installedScript, withDestinationURL: backupScript)
+        let symlinkLines = Collected()
+        let symlinkCode = await Engine.run(testTarget, catalog: activeModules.dir, []) { symlinkLines.add($0) }
+        precondition(symlinkCode != 0 && !fm.fileExists(atPath: sentinel.path),
+                     "symlinked engine-modules.sh must fail closed via O_NOFOLLOW before spawning /bin/bash")
+        print("Signed module verification, O_NOFOLLOW symlink rejection and stdin execution tests passed.")
+
+        // 1. Interleaved AutoSettings updates retain both user toggle and agent modulesKept/rosettaKept updates.
+        try? fm.removeItem(at: Paths.settings)
+        let runnerPath = modRunner.path
+        AutoSettings.update {
+            $0.gameMode = false
+            $0.suppressAWDL = false
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for _ in 0..<25 {
+                    AutoSettings.update { $0.suppressAWDL = true }
+                }
+            }
+            group.addTask {
+                for _ in 0..<25 {
+                    AutoSettings.update {
+                        $0.setKept(.controls, runnerPath, true)
+                        $0.setKept(.rosetta, runnerPath, true)
+                    }
+                }
+            }
+        }
+        let mergedSettings = AutoSettings.load()
+        precondition(mergedSettings.suppressAWDL == true
+                     && mergedSettings.kept(.controls, runnerPath)
+                     && mergedSettings.kept(.rosetta, runnerPath),
+                     "interleaved AutoSettings updates must retain both user toggles and agent modulesKept/rosettaKept")
+
+        // 2. Corrupt pad.json causes PadStore.load() to throw and prevents subsequent update paths from overwriting it.
+        let corruptPad = Data("{ invalid json !!!".utf8)
+        try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+        try corruptPad.write(to: PadStore.file, options: .atomic)
+        var loadThrew = false
+        do {
+            _ = try PadStore.load()
+        } catch {
+            loadThrew = true
+        }
+        precondition(loadThrew, "PadStore.load() must throw on corrupt pad.json instead of returning empty defaults")
+        var updateThrew = false
+        do {
+            _ = try PadStore.update { $0.diagnostics = true }
+        } catch {
+            updateThrew = true
+        }
+        precondition(updateThrew, "PadStore.update must refuse to overwrite corrupt pad.json")
+        var saveThrew = false
+        do {
+            try PadStore().save()
+        } catch {
+            saveThrew = true
+        }
+        precondition(saveThrew, "PadStore.save must refuse to overwrite corrupt pad.json")
+        precondition((try? Data(contentsOf: PadStore.file)) == corruptPad,
+                     "corrupt pad.json must remain untouched after failed load/update/save")
+        try? fm.removeItem(at: PadStore.file)
+
+        // 3. Two concurrent Updater.update() calls targeting the same catalog version both succeed with no dangling symlink.
+        let concSrc = modRoot.appendingPathComponent("conc-src")
+        let concRel = modRoot.appendingPathComponent("conc-rel")
+        try fm.createDirectory(at: concSrc, withIntermediateDirectories: true)
+        try Data("{\"games\":[],\"testing\":[]}\n".utf8).write(to: concSrc.appendingPathComponent("games.json"))
+        try Data("#!/bin/bash\necho installed\n".utf8).write(to: concSrc.appendingPathComponent("install-conc.sh"))
+        try Updater.makeRelease(.fixes, from: concSrc, to: concRel, keyFile: keyFile, version: 4000000123,
+                                minimumApp: "0", names: ["games.json", "install-conc.sh"])
+        let currentFixLink = Paths.catalogs.appendingPathComponent("current")
+        let targetFixDir = Paths.catalogs.appendingPathComponent("4000000123")
+        final class MonitorFlag: @unchecked Sendable {
+            private let l = NSLock()
+            private var _stop = false
+            private var _dangling = false
+            var stop: Bool { get { l.withLock { _stop } } set { l.withLock { _stop = newValue } } }
+            var dangling: Bool { get { l.withLock { _dangling } } set { l.withLock { _dangling = newValue } } }
+        }
+        let flag = MonitorFlag()
+        let monitor = Task.detached {
+            while !flag.stop {
+                var st = stat()
+                if lstat(currentFixLink.path, &st) == 0 {
+                    var targetSt = stat()
+                    if stat(currentFixLink.path, &targetSt) != 0 {
+                        flag.dangling = true
+                        break
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 100_000)
+            }
+        }
+        let results = try await withThrowingTaskGroup(of: String.self) { group -> [String] in
+            group.addTask { try await Updater.update(.fixes, from: concRel, publicKey: pubKey) }
+            group.addTask { try await Updater.update(.fixes, from: concRel, publicKey: pubKey) }
+            var out: [String] = []
+            for try await line in group { out.append(line) }
+            return out
+        }
+        flag.stop = true
+        await monitor.value
+        precondition(results.count == 2 && results.allSatisfy { $0.contains("4000000123") },
+                     "both concurrent Updater.update calls targeting same version must succeed")
+        precondition(!flag.dangling, "catalog current symlink must never dangle during concurrent updates")
+        precondition(Updater.verifyInstalled(dir: targetFixDir, kind: .fixes),
+                     "target catalog version directory must remain intact and verified")
+        print("Cross-process AutoSettings merge, corrupt pad.json protection, and concurrent Updater.update tests passed.")
+
+        // Pass 3 tests: non-blocking fail-closed InstallLock, MenuBarAgent graceful shutdown, and relaunch() quit-all suppression.
+        // 1. InstallLock.acquire() and runners fail closed when installer.lock is a symlink (O_NOFOLLOW).
+        try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+        try? fm.removeItem(at: Paths.installLock)
+        let lockAliasTarget = modRoot.appendingPathComponent("real-lock-target")
+        try Data().write(to: lockAliasTarget)
+        try fm.createSymbolicLink(at: Paths.installLock, withDestinationURL: lockAliasTarget)
+        var lockThrew = false
+        do {
+            let unexpected = try await InstallLock.acquire()
+            unexpected.release()
+        } catch {
+            lockThrew = true
+        }
+        precondition(lockThrew, "InstallLock.acquire() must fail closed when installer.lock is a symlink")
+        try? fm.removeItem(at: Paths.installLock)
+
+        // Prepare a fresh slow-running signed modules script for Engine.run + MenuBarAgent shutdown test.
+        let slowSrc = modRoot.appendingPathComponent("slow-mod-src")
+        let slowOut = modRoot.appendingPathComponent("slow-mod-rel")
+        let slowStarted = modRoot.appendingPathComponent("slow-started.sentinel")
+        let slowDone = modRoot.appendingPathComponent("slow-done.sentinel")
+        try fm.createDirectory(at: slowSrc, withIntermediateDirectories: true)
+        let slowScript = """
+        #!/bin/bash
+        touch "\(slowStarted.path)"
+        sleep 0.6
+        touch "\(slowDone.path)"
+        echo "slow_done"
+        """
+        try Data(slowScript.utf8).write(to: slowSrc.appendingPathComponent("engine-modules.sh"))
+        try Data("{\"builds\":[{\"build\":\"27.0.0.41069\",\"crossover\":\"Test\",\"wine\":\"11.17\",\"files\":{}}]}\n".utf8)
+            .write(to: slowSrc.appendingPathComponent("engine-modules.json"))
+        try Data("stub".utf8).write(to: slowSrc.appendingPathComponent("engine-27.0.0.41069-x86_64-unix-winecoreaudio.so"))
+        try Updater.makeRelease(.modules, from: slowSrc, to: slowOut, keyFile: keyFile, version: 4000000199,
+                                minimumApp: "0",
+                                names: ["engine-modules.sh", "engine-modules.json", "engine-27.0.0.41069-x86_64-unix-winecoreaudio.so"])
+        _ = try await Updater.update(.modules, from: slowOut, publicKey: pubKey)
+        let slowCatalog = Catalog.active(.modules).dir
+
+        // Helper to test whether installer.lock is currently held via non-blocking flock(LOCK_EX | LOCK_NB).
+        func probeInstallLockFree() -> Bool {
+            let fd = open(Paths.installLock.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return true }
+            defer { close(fd) }
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                _ = flock(fd, LOCK_UN)
+                return true
+            }
+            return false
+        }
+
+        // 2. MenuBarAgent returns .terminateLater while child /bin/bash installer holds installer.lock,
+        // keeps installer.lock held until /bin/bash exits, and replies to terminate only afterward.
+        let (agent, initialReply, stillLockedDuringShutdown, doneDuringShutdown) = await MainActor.run { () -> (MenuBarAgent, NSApplication.TerminateReply, Bool, Bool) in
+            return (MenuBarAgent(), .terminateCancel, false, false)
+        }
+        _ = (initialReply, stillLockedDuringShutdown, doneDuringShutdown)
+        final class TerminateBox: @unchecked Sendable {
+            private let l = NSLock()
+            private var _replied = false
+            var replied: Bool { get { l.withLock { _replied } } set { l.withLock { _replied = newValue } } }
+        }
+        let replyBox = TerminateBox()
+        await MainActor.run {
+            let app = NSApplication.shared
+            _ = app
+            agent.deferAppKitReplyForTesting = true
+            agent.onTerminateReply = { _ in replyBox.replied = true }
+            agent.performPassForTesting {
+                _ = await Engine.run(testTarget, catalog: slowCatalog, []) { _ in }
+            }
+        }
+        var waitTicks = 0
+        while (!fm.fileExists(atPath: slowStarted.path) || probeInstallLockFree()) && waitTicks < 200 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            waitTicks += 1
+        }
+        precondition(fm.fileExists(atPath: slowStarted.path) && !probeInstallLockFree(),
+                     "mock long-running installer must hold installer.lock before quit is requested")
+
+        let quitReply = await MainActor.run { agent.applicationShouldTerminate(NSApplication.shared) }
+        precondition(quitReply == .terminateLater,
+                     "MenuBarAgent must return .terminateLater when quitting while an installer is active")
+        let waitingImmediately = await MainActor.run { agent.quitWaiting }
+        precondition(waitingImmediately && !replyBox.replied && !probeInstallLockFree(),
+                     "MenuBarAgent must keep installer.lock held and defer termination reply until installer finishes")
+
+        var doneTicks = 0
+        while !replyBox.replied && doneTicks < 250 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            doneTicks += 1
+        }
+        let finishedLooking = await MainActor.run { !agent.looking && !agent.quitWaiting }
+        precondition(replyBox.replied && finishedLooking && fm.fileExists(atPath: slowDone.path),
+                     "MenuBarAgent must finish active child /bin/bash installer before replying to terminate")
+        precondition(probeInstallLockFree() && !InstallLock.isHeldInProcess,
+                     "installer.lock must be released before MenuBarAgent finishes termination")
+
+        // 3. WindowApp suppresses quit-all broadcast when terminating for AppUpdate.relaunch()
+        // and AppLifetime ignores self / stale-timestamp quit-all notifications.
+        await MainActor.run {
+            let app = NSApplication.shared
+            let now = Date()
+            let selfNote = Notification(name: AppLifetime.quitNotification, object: nil,
+                                        userInfo: ["senderPID": Int(ProcessInfo.processInfo.processIdentifier),
+                                                   "sentAt": now.addingTimeInterval(1).timeIntervalSince1970])
+            let staleNote = Notification(name: AppLifetime.quitNotification, object: nil,
+                                         userInfo: ["senderPID": 999999,
+                                                    "sentAt": now.addingTimeInterval(-10).timeIntervalSince1970])
+            let validPeerNote = Notification(name: AppLifetime.quitNotification, object: nil,
+                                             userInfo: ["senderPID": 999999,
+                                                        "sentAt": now.addingTimeInterval(1).timeIntervalSince1970])
+            AppLifetime.relaunching = false
+            AppLifetime.quitting = false
+            precondition(!AppLifetime.shouldHonorQuitNotification(selfNote, processStartedAt: now),
+                         "quit-all from same PID must be ignored")
+            precondition(!AppLifetime.shouldHonorQuitNotification(staleNote, processStartedAt: now),
+                         "stale quit-all sent before agent startup must be ignored")
+            precondition(AppLifetime.shouldHonorQuitNotification(validPeerNote, processStartedAt: now),
+                         "valid peer quit-all sent after startup must be honored when not relaunching")
+
+            let windowDelegate = WindowApp()
+            AppLifetime.relaunching = true
+            AppLifetime.quitting = false
+            WindowApp.busy = false
+            let winReply = windowDelegate.applicationShouldTerminate(app)
+            precondition(winReply == .terminateNow && !AppLifetime.quitting,
+                         "WindowApp terminating during AppUpdate.relaunch() must not broadcast quit-all to newly bootstrapped MenuBarAgent")
+            AppLifetime.relaunching = false
+            AppLifetime.quitting = false
+        }
+        print("Pass 3 InstallLock fail-closed/non-blocking, MenuBarAgent graceful shutdown, and relaunch quit-all tests passed.")
+
+        // Moved app bundle resolution test: moving MacGameFix.app while MenuBarAgent holds an open fd
+        // resolves to the new location via F_GETPATH, and falls back if bundleFD is unavailable.
+        let bundleRoot = modRoot.appendingPathComponent("moved-bundle-test")
+        let oldApp = bundleRoot.appendingPathComponent("Build/MacGameFix.app", isDirectory: true)
+        let newApp = bundleRoot.appendingPathComponent("Applications/MacGameFix.app", isDirectory: true)
+        try fm.createDirectory(at: oldApp.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: newApp.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let oldExe = oldApp.appendingPathComponent("Contents/MacOS/MacGameFix")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: oldExe)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: oldExe.path)
+        let bundleFD = open(oldApp.path, O_RDONLY | O_CLOEXEC)
+        precondition(bundleFD >= 0, "must open bundle directory descriptor for move tracking")
+        try fm.moveItem(at: oldApp, to: newApp)
+        let resolvedMoved = await MainActor.run {
+            MenuBarAgent.resolveBundleURL(bundleFD: bundleFD, bundleURL: oldApp, fallbackCandidates: [])
+        }
+        close(bundleFD)
+        precondition(resolvedMoved.resolvingSymlinksInPath().standardizedFileURL
+                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
+                     "MenuBarAgent.resolveBundleURL must follow a moved bundle via F_GETPATH")
+        let resolvedFallback = await MainActor.run {
+            MenuBarAgent.resolveBundleURL(bundleFD: -1, bundleURL: oldApp, fallbackCandidates: [newApp])
+        }
+        precondition(resolvedFallback.resolvingSymlinksInPath().standardizedFileURL
+                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
+                     "MenuBarAgent.resolveBundleURL must fall back to valid candidates when original path is gone")
+        print("Moved app bundle resolution tests passed.")
         print("Local game discovery, identity, profile configuration, launch environment and Game Mode tests passed.")
     }
 }
