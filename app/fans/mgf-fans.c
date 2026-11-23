@@ -575,7 +575,10 @@ static int launchctl(const char *verb, const char *what) {
     _exit(127);
   }
   int status = 0;
-  return pid < 0 || waitpid(pid, &status, 0) < 0 ? -1 : WEXITSTATUS(status);
+  if (pid < 0) return -1;
+  pid_t waited;
+  do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+  return waited < 0 || !WIFEXITED(status) ? -1 : WEXITSTATUS(status);
 }
 
 static int ensure_dir(const char *path) {
@@ -596,10 +599,18 @@ static int ensure_dir(const char *path) {
 static int install(const char *self, int remove_it) {
   const char *prefix = getenv("MGF_FANS_PREFIX");
   char bin_dir[1024], plist_dir[1024], bin[1024], plist[1024], tmp[1100];
-  snprintf(bin_dir, sizeof bin_dir, "%s/Library/PrivilegedHelperTools", prefix ? prefix : "");
-  snprintf(plist_dir, sizeof plist_dir, "%s/Library/LaunchDaemons", prefix ? prefix : "");
-  snprintf(bin, sizeof bin, "%s/" LABEL, bin_dir);
-  snprintf(plist, sizeof plist, "%s/" LABEL ".plist", plist_dir);
+  int a = snprintf(bin_dir, sizeof bin_dir, "%s/Library/PrivilegedHelperTools", prefix ? prefix : "");
+  int b = snprintf(plist_dir, sizeof plist_dir, "%s/Library/LaunchDaemons", prefix ? prefix : "");
+  if (a < 0 || (size_t)a >= sizeof bin_dir || b < 0 || (size_t)b >= sizeof plist_dir) {
+    fprintf(stderr, "helper directory path is too long\n");
+    return 1;
+  }
+  a = snprintf(bin, sizeof bin, "%s/" LABEL, bin_dir);
+  b = snprintf(plist, sizeof plist, "%s/" LABEL ".plist", plist_dir);
+  if (a < 0 || (size_t)a >= sizeof bin || b < 0 || (size_t)b >= sizeof plist) {
+    fprintf(stderr, "helper path is too long\n");
+    return 1;
+  }
   if (!prefix) launchctl("bootout", plist);
   if (remove_it) {
     if (!prefix && !set_auto()) {
