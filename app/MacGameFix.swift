@@ -3197,7 +3197,9 @@ struct MacGameFixApp: App {
 /// --updates-report,
 /// --make-catalog, --new-signing-key, and the reports' --probe-report, --fix-report,
 /// --fix-works-url and --works-without-url, which do one thing and exit.
+#if !MACGAMEFIX_TEST
 @main
+#endif
 enum Entry {
     static func main() {
         let args = CommandLine.arguments
