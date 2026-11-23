@@ -309,24 +309,25 @@ import Foundation
         // 1. Interleaved AutoSettings updates retain both user toggle and agent modulesKept/rosettaKept updates.
         try? fm.removeItem(at: Paths.settings)
         let runnerPath = modRunner.path
-        AutoSettings.update {
+        try await AutoSettings.updateAsync {
             $0.gameMode = false
             $0.suppressAWDL = false
         }
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 for _ in 0..<25 {
-                    AutoSettings.update { $0.suppressAWDL = true }
+                    try await AutoSettings.updateAsync { $0.suppressAWDL = true }
                 }
             }
             group.addTask {
                 for _ in 0..<25 {
-                    AutoSettings.update {
+                    try await AutoSettings.updateAsync {
                         $0.setKept(.controls, runnerPath, true)
                         $0.setKept(.rosetta, runnerPath, true)
                     }
                 }
             }
+            try await group.waitForAll()
         }
         let mergedSettings = AutoSettings.load()
         precondition(mergedSettings.suppressAWDL == true
@@ -338,7 +339,7 @@ import Foundation
         try corruptSettings.write(to: Paths.settings)
         var mutationCount = 0
         do {
-            _ = try AutoSettings.updateChecked { _ in mutationCount += 1 }
+            _ = try FileLock.updateJSON(Paths.settings, defaultValue: AutoSettings()) { _ in mutationCount += 1 }
             preconditionFailure("corrupt settings must reject an update")
         } catch {
             precondition(mutationCount == 0, "a failed read must not invoke the mutation")

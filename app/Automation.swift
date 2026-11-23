@@ -94,9 +94,7 @@ enum FileLock {
         let m = mutex(for: lockPath.path)
         m.lock()
         defer { m.unlock() }
-        let fd: Int32 = try ioQueue.sync {
-            try acquireLockFD(at: lockPath)
-        }
+        let fd = try acquireLockFD(at: lockPath)
         defer {
             _ = flock(fd, LOCK_UN)
             close(fd)
@@ -108,11 +106,32 @@ enum FileLock {
     /// never block Swift's cooperative thread pool.
     static func withExclusiveLockAsync<T>(for target: URL, lockURL: URL? = nil,
                                           _ body: @Sendable @escaping () throws -> T) async throws -> T {
-        let lockPath = (lockURL ?? lockFile(for: target)).standardizedFileURL
-        return try await withCheckedThrowingContinuation { cont in
-            ioQueue.async {
-                cont.resume(with: Result { try withExclusiveLock(for: target, lockURL: lockPath, body) })
-            }
+        try await performIO { try withExclusiveLock(for: target, lockURL: lockURL, body) }
+    }
+
+    static func readJSON<Value: Decodable>(_ target: URL, defaultValue: @autoclosure () -> Value) throws -> Value {
+        let data: Data
+        do {
+            data = try Data(contentsOf: target)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return defaultValue()
+        }
+        return try JSONDecoder().decode(Value.self, from: data)
+    }
+
+    static func updateJSON<Value: Codable>(_ target: URL, defaultValue: Value,
+                                           _ mutate: (inout Value) -> Void) throws -> Value {
+        try withExclusiveLock(for: target) {
+            var value = try readJSON(target, defaultValue: defaultValue)
+            mutate(&value)
+            try atomicWrite(JSONEncoder().encode(value), to: target)
+            return value
+        }
+    }
+
+    static func performIO<Value>(_ work: @Sendable @escaping () throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async { continuation.resume(with: Result(catching: work)) }
         }
     }
 
@@ -312,57 +331,30 @@ struct AutoSettings: Codable {
         }
     }
 
-    private static func loadUnlocked() throws -> AutoSettings {
-        do {
-            let data = try Data(contentsOf: Paths.settings)
-            return try JSONDecoder().decode(AutoSettings.self, from: data)
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+    static func read() throws -> AutoSettings {
+        try FileLock.readJSON(Paths.settings, defaultValue: AutoSettings())
+    }
+
+    // Atomic replacement lets read-only callers take a snapshot without waiting for a writer.
+    static func load() -> AutoSettings {
+        do { return try read() }
+        catch {
+            NSLog("Could not read MacGameFix settings: %@", error.localizedDescription)
             return AutoSettings()
         }
     }
 
-    private func saveUnlocked() throws {
-        let data = try JSONEncoder().encode(self)
-        try FileLock.atomicWrite(data, to: Paths.settings)
-    }
-
-    static func load() -> AutoSettings {
-        (try? FileLock.withExclusiveLock(for: Paths.settings) { try loadUnlocked() }) ?? AutoSettings()
-    }
-
-    static func loadAsync() async -> AutoSettings {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) { try loadUnlocked() }) ?? AutoSettings()
+    static func loadAsync() async throws -> AutoSettings {
+        try await FileLock.performIO { try read() }
     }
 
     @discardableResult
-    static func update(_ mutate: (inout AutoSettings) -> Void) -> AutoSettings {
-        (try? updateChecked(mutate)) ?? AutoSettings()
-    }
-
-    static func updateChecked(_ mutate: (inout AutoSettings) -> Void) throws -> AutoSettings {
-        try FileLock.withExclusiveLock(for: Paths.settings) {
-            var current = try loadUnlocked()
-            mutate(&current)
-            try current.saveUnlocked()
-            return current
+    static func updateAsync(_ mutate: @Sendable @escaping (inout AutoSettings) -> Void) async throws -> AutoSettings {
+        try await FileLock.performIO {
+            try FileLock.updateJSON(Paths.settings, defaultValue: AutoSettings(), mutate)
         }
     }
 
-    @discardableResult
-    static func updateAsync(_ mutate: @Sendable @escaping (inout AutoSettings) -> Void) async -> AutoSettings {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) {
-            var current = try loadUnlocked()
-            mutate(&current)
-            try current.saveUnlocked()
-            return current
-        }) ?? AutoSettings()
-    }
-
-    func save() {
-        _ = try? FileLock.withExclusiveLock(for: Paths.settings) {
-            try saveUnlocked()
-        }
-    }
 }
 
 // MARK: - What the agent remembers
@@ -512,51 +504,27 @@ struct AgentState: Codable {
         kind == .fixes ? \.availableNotes : \.availableModulesNotes
     }
 
-    private static func loadUnlocked() throws -> AgentState {
-        do {
-            let data = try Data(contentsOf: Paths.state)
-            return try JSONDecoder().decode(AgentState.self, from: data)
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+    static func read() throws -> AgentState {
+        try FileLock.readJSON(Paths.state, defaultValue: AgentState())
+    }
+
+    // Atomic replacement lets read-only callers take a snapshot without waiting for a writer.
+    static func load() -> AgentState {
+        do { return try read() }
+        catch {
+            NSLog("Could not read MacGameFix state: %@", error.localizedDescription)
             return AgentState()
         }
     }
 
-    private func saveUnlocked() throws {
-        let data = try JSONEncoder().encode(self)
-        try FileLock.atomicWrite(data, to: Paths.state)
-    }
-
-    static func load() -> AgentState {
-        (try? FileLock.withExclusiveLock(for: Paths.state) { try loadUnlocked() }) ?? AgentState()
-    }
-
-    static func loadAsync() async -> AgentState {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) { try loadUnlocked() }) ?? AgentState()
+    static func loadAsync() async throws -> AgentState {
+        try await FileLock.performIO { try read() }
     }
 
     @discardableResult
-    static func update(_ mutate: (inout AgentState) -> Void) -> AgentState {
-        (try? FileLock.withExclusiveLock(for: Paths.state) {
-            var current = try loadUnlocked()
-            mutate(&current)
-            try current.saveUnlocked()
-            return current
-        }) ?? AgentState()
-    }
-
-    @discardableResult
-    static func updateAsync(_ mutate: @Sendable @escaping (inout AgentState) -> Void) async -> AgentState {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) {
-            var current = try loadUnlocked()
-            mutate(&current)
-            try current.saveUnlocked()
-            return current
-        }) ?? AgentState()
-    }
-
-    func save() {
-        _ = try? FileLock.withExclusiveLock(for: Paths.state) {
-            try saveUnlocked()
+    static func updateAsync(_ mutate: @Sendable @escaping (inout AgentState) -> Void) async throws -> AgentState {
+        try await FileLock.performIO {
+            try FileLock.updateJSON(Paths.state, defaultValue: AgentState(), mutate)
         }
     }
 
@@ -580,7 +548,7 @@ enum Agent {
     /// release's catalog is verified and offered once and nothing is installed;
     /// otherwise it is taken. `force` is the user asking, which installs.
     private static func updateCatalog(_ kind: CatalogKind, now: Date, force: Bool, on: Bool, ask: Bool, every: TimeInterval,
-                                      state: inout AgentState, events: inout [AgentEvent]) async {
+                                      state: inout AgentState, events: inout [AgentEvent]) async throws {
         guard force || (on && now.timeIntervalSince(state[keyPath: AgentState.checked(kind)]) > every)
         else { return }
         let what = kind == .fixes ? "New fixes" : "New Wine modules"
@@ -610,7 +578,7 @@ enum Agent {
             let offeredVal = offeredVersion
             let offeredN = offeredNotes
             let statusL = statusLine
-            state = await AgentState.updateAsync { current in
+            state = try await AgentState.updateAsync { current in
                 current[keyPath: AgentState.checked(kind)] = now
                 if let offeredVal {
                     current[keyPath: AgentState.offered(kind)] = offeredVal
@@ -644,7 +612,7 @@ enum Agent {
         }
         let uLine = updatedLine
         let eLine = errorLine
-        state = await AgentState.updateAsync { current in
+        state = try await AgentState.updateAsync { current in
             current[keyPath: AgentState.checked(kind)] = now
             if let uLine {
                 current[keyPath: AgentState.offered(kind)] = 0
@@ -659,24 +627,26 @@ enum Agent {
     /// A newer MacGameFix, when it is time or when asked: said once for each version,
     /// and never installed from here. The window does that, when the user asks.
     private static func lookForApp(now: Date, force: Bool, on: Bool, every: TimeInterval,
-                                   state: inout AgentState, events: inout [AgentEvent]) async {
+                                   state: inout AgentState, events: inout [AgentEvent]) async throws {
         guard force || (on && now.timeIntervalSince(state.lastAppCheck) > every) else { return }
+        let offer: AppUpdate.Offer?
         do {
-            let offer = try await AppUpdate.check()
-            if let offer, state.availableApp != offer.version {
-                let brings = Notes.line(offer.notes)
-                events.append(AgentEvent(date: now, game: "",
-                                         message: "MacGameFix \(offer.version) is available. Open MacGameFix to update."
-                                             + (brings.isEmpty ? "" : " " + brings), failed: false))
-            }
-            state = await AgentState.updateAsync { $0.note(app: offer, at: now) }
+            offer = try await AppUpdate.check()
         } catch {
             let message = "Update check failed: \(error.localizedDescription)"
-            state = await AgentState.updateAsync {
+            state = try await AgentState.updateAsync {
                 $0.lastAppCheck = now
                 $0.lastApp = message
             }
+            return
         }
+        if let offer, state.availableApp != offer.version {
+            let brings = Notes.line(offer.notes)
+            events.append(AgentEvent(date: now, game: "",
+                                     message: "MacGameFix \(offer.version) is available. Open MacGameFix to update."
+                                         + (brings.isEmpty ? "" : " " + brings), failed: false))
+        }
+        state = try await AgentState.updateAsync { $0.note(app: offer, at: now) }
     }
 
     /// The games on this Mac that a catalog of fixes coming into use touches, said once
@@ -689,11 +659,11 @@ enum Agent {
     /// Each game's installer is asked with --status, which changes nothing; a game Steam
     /// is still writing is not asked.
     private static func noteGames(_ games: [Game], catalog dir: URL, version: Int, settings: AutoSettings,
-                                  state: inout AgentState, now: Date) async -> [AgentEvent] {
+                                  state: inout AgentState, now: Date) async throws -> [AgentEvent] {
         guard version != state.gamesCatalog else { return [] }
         let known = state.fixesKnown.map { Set($0) }
         let gameNames = games.map(\.name)
-        state = await AgentState.updateAsync {
+        state = try await AgentState.updateAsync {
             $0.gamesCatalog = version
             $0.fixesKnown = gameNames
         }
@@ -726,16 +696,29 @@ enum Agent {
     /// Returns what it did, for the log and the tests.
     static func pass(now: Date = Date(), notify: Bool, everything: Bool = false,
                      updateNow: Bool = false, modulesNow: Bool = false, appNow: Bool = false) async -> [AgentEvent] {
-        var settings = await AutoSettings.loadAsync()
-        var state = await AgentState.loadAsync()
+        do {
+            return try await runPass(now: now, notify: notify, everything: everything,
+                                     updateNow: updateNow, modulesNow: modulesNow, appNow: appNow)
+        } catch {
+            let event = AgentEvent(date: now, game: "", message: "Automation could not access its settings or state: \(error.localizedDescription)", failed: true)
+            NSLog("%@", event.message)
+            if notify { Notifier.post(event) }
+            return [event]
+        }
+    }
+
+    private static func runPass(now: Date, notify: Bool, everything: Bool,
+                                updateNow: Bool, modulesNow: Bool, appNow: Bool) async throws -> [AgentEvent] {
+        var settings = try await AutoSettings.loadAsync()
+        var state = try await AgentState.loadAsync()
         var events: [AgentEvent] = []
 
         let every = settings.updateEvery
-        await updateCatalog(.fixes, now: now, force: updateNow, on: settings.updates, ask: settings.askFirst,
+        try await updateCatalog(.fixes, now: now, force: updateNow, on: settings.updates, ask: settings.askFirst,
                             every: every, state: &state, events: &events)
-        await updateCatalog(.modules, now: now, force: modulesNow, on: settings.modulesUpdates,
+        try await updateCatalog(.modules, now: now, force: modulesNow, on: settings.modulesUpdates,
                             ask: settings.modulesAskFirst, every: every, state: &state, events: &events)
-        await lookForApp(now: now, force: appNow, on: settings.appUpdates, every: every, state: &state, events: &events)
+        try await lookForApp(now: now, force: appNow, on: settings.appUpdates, every: every, state: &state, events: &events)
         var kept = settings
         var engineState = state
         let initialNoted = engineState.engineNoted
@@ -743,7 +726,7 @@ enum Agent {
         let addedControls = Set(kept.modulesKept).subtracting(settings.modulesKept)
         let addedRosetta = Set(kept.rosettaKept).subtracting(settings.rosettaKept)
         if !addedControls.isEmpty || !addedRosetta.isEmpty {
-            settings = await AutoSettings.updateAsync { current in
+            settings = try await AutoSettings.updateAsync { current in
                 for path in addedControls where !current.declined(.controls, path) && !current.kept(.controls, path) {
                     current.setKept(.controls, path, true)
                 }
@@ -752,12 +735,12 @@ enum Agent {
                 }
             }
         } else {
-            settings = await AutoSettings.loadAsync()
+            settings = try await AutoSettings.loadAsync()
         }
         if engineState.engineSeen != state.engineSeen || engineState.engineNoted != initialNoted {
             let finalSeen = engineState.engineSeen
             let finalNoted = engineState.engineNoted
-            state = await AgentState.updateAsync { current in
+            state = try await AgentState.updateAsync { current in
                 current.engineSeen = finalSeen
                 for k in Set(initialNoted.keys).union(finalNoted.keys) {
                     if finalNoted[k] != initialNoted[k] {
@@ -788,7 +771,7 @@ enum Agent {
 
         let (catalogDir, manifest) = Catalog.active()
         let games = Catalog.games(in: catalogDir)
-        events += await noteGames(games, catalog: catalogDir, version: manifest?.version ?? 0, settings: settings,
+        events += try await noteGames(games, catalog: catalogDir, version: manifest?.version ?? 0, settings: settings,
                                   state: &state, now: now)
         for kept in settings.kept {
             guard let game = games.first(where: { $0.name == kept.name }) else { continue }
@@ -874,12 +857,12 @@ enum Agent {
             memory.checked = now
             let gameKey = kept.key
             let updatedMemory = memory
-            state = await AgentState.updateAsync { $0.games[gameKey] = updatedMemory }
+            state = try await AgentState.updateAsync { $0.games[gameKey] = updatedMemory }
             if let event { events.append(event) }
         }
         if !events.isEmpty {
             let recorded = events
-            _ = await AgentState.updateAsync { current in
+            _ = try await AgentState.updateAsync { current in
                 for e in recorded { current.record(e) }
             }
         }

@@ -134,24 +134,42 @@ final class Model: ObservableObject {
     /// Posted when a setting the menu bar shows changes.
     static let settingsNotification = Notification.Name("io.github.macgamefix.settings")
 
+    private var settingsTask: Task<Void, Never>?
+    private var settingsGeneration = 0
+    @Published var settingsError: String?
+
     @discardableResult
-    func mutateSettings(_ change: (inout AutoSettings) -> Void) -> Bool {
-        do {
-            settings = try AutoSettings.updateChecked(change)
-            return true
-        } catch {
-            status = "Settings could not be saved: \(error.localizedDescription)"
-            return false
+    func mutateSettings(_ change: @Sendable @escaping (inout AutoSettings) -> Void,
+                        then apply: (@MainActor () async -> Void)? = nil) -> Task<Void, Never> {
+        let previous = settingsTask
+        settingsGeneration += 1
+        let generation = settingsGeneration
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer {
+                if self.settingsGeneration == generation { self.settingsTask = nil }
+            }
+            do {
+                self.settings = try await AutoSettings.updateAsync(change)
+                await apply?()
+            } catch {
+                self.settingsError = "Settings could not be saved: \(error.localizedDescription)"
+                self.objectWillChange.send()
+            }
         }
+        settingsTask = task
+        return task
     }
 
     init() {
         AWDL.start()
         loadCatalog()
         refreshEvents()
-        mutateSettings { $0.seen = Date() }
-        DistributedNotificationCenter.default().postNotificationName(Self.seenNotification, object: nil,
-                                                                     deliverImmediately: true)
+        mutateSettings({ $0.seen = Date() }) {
+            DistributedNotificationCenter.default().postNotificationName(Self.seenNotification, object: nil,
+                                                                         deliverImmediately: true)
+        }
         // A moved app leaves the agent pointing at the old place, and an older
         // app wrote an older job. A menu bar item the user quit comes back
         // when the window opens.
@@ -208,8 +226,7 @@ final class Model: ObservableObject {
 
     /// Stops keeping a game whose folder is gone.
     func forget(_ line: KeptLine) {
-        mutateSettings { $0.kept.removeAll { $0.key == line.key } }
-        refreshEvents()
+        mutateSettings({ $0.kept.removeAll { $0.key == line.key } }) { self.refreshEvents() }
     }
 
     // MARK: Automatic
@@ -219,18 +236,17 @@ final class Model: ObservableObject {
     }
 
     func setKept(_ hit: Hit, _ on: Bool) {
-        // Keeping a fix that changes a macOS game's app lets the agent change
-        // the app in the background, so it is asked about as installing is.
         if on, hit.game.inApp, !isKept(hit), !confirmGameApps([hit], keep: true) { objectWillChange.send(); return }
-        mutateSettings {
-            $0.kept.removeAll { $0.key == hit.key }
+        mutateSettings({ settings in
+            settings.kept.removeAll { $0.key == hit.key }
             if on {
-                $0.kept.append(KeptGame(name: hit.game.name, folder: hit.folder.path,
-                                        prefixes: hit.game.needsPrefix ? hit.chosen.map(\.path.path) : []))
+                settings.kept.append(KeptGame(name: hit.game.name, folder: hit.folder.path,
+                    prefixes: hit.game.needsPrefix ? hit.chosen.map(\.path.path) : []))
             }
+        }) {
+            self.refreshEvents()
+            if on && !self.agentOn { self.setAgent(true) }
         }
-        refreshEvents()
-        if on && !agentOn { setAgent(true) }
     }
 
     /// Adds a prefix to those a fix writes its registry keys into, or takes one
@@ -242,7 +258,7 @@ final class Model: ObservableObject {
         hits[i].chosen = hits[i].prefixes.filter { $0 == prefix ? on : hits[i].chosen.contains($0) }
         if !hits[i].selectable { hits[i].selected = false }
         let chosenPaths = hits[i].chosen.map(\.path.path)
-        if settings.kept.contains(where: { $0.key == hit.key }) {
+        if settings.kept.contains(where: { $0.key == hit.key }) || settingsTask != nil {
             mutateSettings {
                 if let k = $0.kept.firstIndex(where: { $0.key == hit.key }) {
                     $0.kept[k].prefixes = chosenPaths
@@ -258,35 +274,31 @@ final class Model: ObservableObject {
     }
 
     func setBatteryIcon(_ icon: String) {
-        mutateSettings { $0.batteryIcon = icon }
-        DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
-                                                                     deliverImmediately: true)
-        objectWillChange.send()
+        mutateSettings({ $0.batteryIcon = icon }) {
+            DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
+                                                                         deliverImmediately: true)
+        }
     }
 
     /// Game Mode for CrossOver's games: the bundles and links put in place, or taken away.
     func setGameMode(_ on: Bool) {
-        guard mutateSettings({ $0.gameMode = on }) else { objectWillChange.send(); return }
-        objectWillChange.send()
-        Task {
-            let line: String
-            if !on {
-                await GameMode.removeAsync()
-                line = ""
-            } else {
+        mutateSettings({ $0.gameMode = on }) {
+            if on {
                 _ = await GameMode.keepAsync()
-                line = GameMode.coverage()
+                self.gameModeLine = GameMode.coverage()
+            } else {
+                await GameMode.removeAsync()
+                self.gameModeLine = ""
             }
-            gameModeLine = line
+            AWDL.refresh()
         }
     }
 
     /// The fan helper, installed (or brought up to date) or removed: macOS asks for the password.
     func setAWDL(_ on: Bool) {
-        guard mutateSettings({ $0.suppressAWDL = on }) else { objectWillChange.send(); return }
-        AWDL.refresh()
-        if on && !AWDL.helperInstalled {
-            repairAWDL()
+        mutateSettings({ $0.suppressAWDL = on }) {
+            AWDL.refresh()
+            if on && !AWDL.helperInstalled { self.repairAWDL() }
         }
     }
 
@@ -319,9 +331,12 @@ final class Model: ObservableObject {
     /// Each game's compiled shaders kept whole, or left as macOS writes them. On, the games that are
     /// closed are done at once; the agent does the rest as each game closes.
     func setShaderCache(_ on: Bool) {
-        guard mutateSettings({ $0.shaderCache = on }) else { objectWillChange.send(); return }
-        objectWillChange.send()
-        refreshShaders(keep: on)
+        mutateSettings({ $0.shaderCache = on }) {
+            self.shaderLine = await Task.detached {
+                if on { ShaderCache.keepAll() }
+                return ShaderCache.coverage()
+            }.value
+        }
     }
 
     func refreshShaders(keep: Bool = false) {
@@ -335,22 +350,19 @@ final class Model: ObservableObject {
 
     /// Games lists the fixes still being tested too, or stops listing them.
     func setTestingFixes(_ on: Bool) {
-        guard mutateSettings({ $0.testingFixes = on }) else { objectWillChange.send(); return }
-        loadCatalog()
-        // Off: the fixes being tested leave the list at once, and with them their rows and
-        // the notice above the tabs that names a game whose fix is behind. The look below
-        // would do it too, but only when it ends, and not at all while another one ran.
-        let listed = Set(games.map(\.name))
-        hits.removeAll { !listed.contains($0.game.name) }
-        objectWillChange.send()
-        scan()
+        mutateSettings({ $0.testingFixes = on }) {
+            self.loadCatalog()
+            let listed = Set(self.games.map(\.name))
+            self.hits.removeAll { !listed.contains($0.game.name) }
+            self.scan()
+        }
     }
 
     func setPadBattery(_ on: Bool) {
-        mutateSettings { $0.padBattery = on }
-        DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
-                                                                     deliverImmediately: true)
-        objectWillChange.send()
+        mutateSettings({ $0.padBattery = on }) {
+            DistributedNotificationCenter.default().postNotificationName(Self.settingsNotification, object: nil,
+                                                                         deliverImmediately: true)
+        }
     }
 
     func setAgent(_ on: Bool) {
@@ -387,15 +399,20 @@ final class Model: ObservableObject {
     }
 
     func setUpdateMode(_ mode: UpdateMode) {
-        mutateSettings {
+        mutateSettings({
             $0.updates = mode != .off
             $0.modulesUpdates = mode != .off
             $0.appUpdates = mode != .off
             $0.askFirst = mode == .ask
             $0.modulesAskFirst = mode == .ask
+        }) {
+            if mode == .off {
+                self.appOffer = nil
+                self.appReady = nil
+            } else {
+                self.lookForApp()
+            }
         }
-        objectWillChange.send()
-        if mode == .off { appOffer = nil; appReady = nil } else { lookForApp() }
     }
 
     /// Whether the three switches say what the one choice says: an older file's do not.
@@ -466,7 +483,7 @@ final class Model: ObservableObject {
                 do {
                     let line = try await Updater.update(kind)
                     let checkedAt = Date()
-                    AgentState.update { state in
+                    try await AgentState.updateAsync { state in
                         state[keyPath: AgentState.offered(kind)] = 0
                         state[keyPath: AgentState.line(kind)] = line
                         state[keyPath: AgentState.checked(kind)] = checkedAt
@@ -498,7 +515,10 @@ final class Model: ObservableObject {
         let state = AgentState.load()
         // The MacGameFix that was waiting is this one now: it is no longer news.
         if !state.availableApp.isEmpty, state.waitingApp == nil {
-            AgentState.update { $0.note(app: nil, at: $0.lastAppCheck) }
+            Task {
+                do { try await AgentState.updateAsync { $0.note(app: nil, at: $0.lastAppCheck) } }
+                catch { settingsError = error.localizedDescription }
+            }
         }
         guard force || state.waitingApp != nil
                 || Date().timeIntervalSince(state.lastAppCheck) > settings.updateEvery else { return }
@@ -516,12 +536,13 @@ final class Model: ObservableObject {
         do {
             let offer = try await AppUpdate.check()
             let checkedAt = Date()
-            let state = AgentState.update { $0.note(app: offer, at: checkedAt) }
+            let state = try await AgentState.updateAsync { $0.note(app: offer, at: checkedAt) }
             lastLook = state.lastLook
             if offer != appOffer { appReady = nil }
             appOffer = offer
         } catch {
             if force { appError = "MacGameFix could not ask for a newer version: \(error.localizedDescription)." }
+            else { NSLog("MacGameFix update check failed: %@", error.localizedDescription) }
         }
         appLooking = false
     }
@@ -719,13 +740,16 @@ final class Model: ObservableObject {
                     else {
                         h.outcome = nil
                         if install && keep && h.keepable {
-                            mutateSettings {
-                                $0.kept.removeAll { $0.key == h.key }
-                                $0.kept.append(KeptGame(name: h.game.name, folder: h.folder.path,
-                                    prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : []))
+                            let key = h.key
+                            let kept = KeptGame(name: h.game.name, folder: h.folder.path,
+                                prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : [])
+                            mutateSettings({
+                                $0.kept.removeAll { $0.key == key }
+                                $0.kept.append(kept)
+                            }) {
+                                self.refreshEvents()
+                                if !self.agentOn { self.setAgent(true) }
                             }
-                            refreshEvents()
-                            if !agentOn { setAgent(true) }
                         }
                     }
                     h.selected = false
@@ -788,13 +812,6 @@ extension Model {
     /// Whether the agent keeps this improvement in this CrossOver.
     func engineKept(_ row: EngineRow) -> Bool { settings.kept(row.part, row.target.key) }
 
-    /// Whether the agent keeps the improvement there from now on. Its switch in
-    /// Improvements sets this and also installs or removes it (setEngineOn).
-    func setEngineKept(_ row: EngineRow, _ on: Bool) {
-        mutateSettings { $0.setKept(row.part, row.target.key, on) }
-        objectWillChange.send()
-    }
-
     /// The rows of one improvement, in the order the CrossOvers were found.
     func engineRows(_ part: EnginePart) -> [EngineRow] { engineRows.filter { $0.part == part } }
 
@@ -812,8 +829,9 @@ extension Model {
     /// CrossOver app is asked about first, since it changes the app.
     func setEngineOn(_ row: EngineRow, _ on: Bool) {
         if on, row.target.app != nil, !confirmApp([row]) { objectWillChange.send(); return }
-        guard mutateSettings({ $0.setKept(row.part, row.target.key, on) }) else { objectWillChange.send(); return }
-        engineBatch([row], install: on)
+        mutateSettings({ $0.setKept(row.part, row.target.key, on) }) {
+            self.engineBatch([row], install: on)
+        }
     }
 
     /// The improvements a game's fix needs that are in no CrossOver: the Games tab says so beside it.
@@ -837,10 +855,11 @@ extension Model {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if on, rows.contains(where: { $0.target.app != nil }), !confirmApp(rows.filter { $0.target.app != nil }) { return }
-        guard mutateSettings({ settings in
+        mutateSettings({ settings in
             for row in rows { settings.setKept(row.part, row.target.key, on) }
-        }) else { objectWillChange.send(); return }
-        engineBatch(rows, install: on)
+        }) {
+            self.engineBatch(rows, install: on)
+        }
     }
 
     private func confirmApp(_ rows: [EngineRow]) -> Bool {
@@ -950,7 +969,13 @@ extension Model {
     func patchAction(_ hit: Hit, install: Bool, reinstall: Bool = false, keep: Bool = false) {
         guard !busy else { return }
         for i in hits.indices { hits[i].selected = hits[i].id == hit.id && hits[i].selectable }
-        if !install && isKept(hit) { setKept(hit, false) }
+        if !install && (isKept(hit) || settingsTask != nil) {
+            mutateSettings({ $0.kept.removeAll { $0.key == hit.key } }) {
+                self.refreshEvents()
+                self.apply(install: false, reinstall: reinstall, keep: keep)
+            }
+            return
+        }
         apply(install: install, reinstall: reinstall, keep: keep)
     }
 
@@ -1330,6 +1355,14 @@ struct ContentView: View {
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { windowSize = $0 }
         .environment(\.windowSize, windowSize)
         .onAppear { model.scan() }
+        .alert("Settings Error", isPresented: Binding(
+            get: { model.settingsError != nil },
+            set: { if !$0 { model.settingsError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.settingsError ?? "")
+        }
     }
 }
 
@@ -3508,8 +3541,13 @@ enum Entry {
                 let code = await Engine.run(target, part: part, catalog: dir, remove ? ["--restore"] : []) { print($0) }
                 // As from the window: what is put in is kept, what is taken out is left alone.
                 if code == 0 {
-                    AutoSettings.update { settings in
-                        for p in part.map({ [$0] }) ?? EnginePart.allCases { settings.setKept(p, target.key, !remove) }
+                    do {
+                        try await AutoSettings.updateAsync { settings in
+                            for p in part.map({ [$0] }) ?? EnginePart.allCases { settings.setKept(p, target.key, !remove) }
+                        }
+                    } catch {
+                        print("Could not save settings: \(error.localizedDescription)")
+                        return 1
                     }
                 }
                 return code
