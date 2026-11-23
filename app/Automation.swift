@@ -111,17 +111,7 @@ enum FileLock {
         let lockPath = (lockURL ?? lockFile(for: target)).standardizedFileURL
         return try await withCheckedThrowingContinuation { cont in
             ioQueue.async {
-                cont.resume(with: Result {
-                    let m = mutex(for: lockPath.path)
-                    m.lock()
-                    defer { m.unlock() }
-                    let fd = try acquireLockFD(at: lockPath)
-                    defer {
-                        _ = flock(fd, LOCK_UN)
-                        close(fd)
-                    }
-                    return try body()
-                })
+                cont.resume(with: Result { try withExclusiveLock(for: target, lockURL: lockPath, body) })
             }
         }
     }
