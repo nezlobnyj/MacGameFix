@@ -312,10 +312,13 @@ struct AutoSettings: Codable {
         }
     }
 
-    private static func loadUnlocked() -> AutoSettings {
-        guard let data = try? Data(contentsOf: Paths.settings),
-              let s = try? JSONDecoder().decode(AutoSettings.self, from: data) else { return AutoSettings() }
-        return s
+    private static func loadUnlocked() throws -> AutoSettings {
+        do {
+            let data = try Data(contentsOf: Paths.settings)
+            return try JSONDecoder().decode(AutoSettings.self, from: data)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return AutoSettings()
+        }
     }
 
     private func saveUnlocked() throws {
@@ -324,39 +327,35 @@ struct AutoSettings: Codable {
     }
 
     static func load() -> AutoSettings {
-        (try? FileLock.withExclusiveLock(for: Paths.settings) { loadUnlocked() }) ?? AutoSettings()
+        (try? FileLock.withExclusiveLock(for: Paths.settings) { try loadUnlocked() }) ?? AutoSettings()
     }
 
     static func loadAsync() async -> AutoSettings {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) { loadUnlocked() }) ?? AutoSettings()
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) { try loadUnlocked() }) ?? AutoSettings()
     }
 
     @discardableResult
     static func update(_ mutate: (inout AutoSettings) -> Void) -> AutoSettings {
-        (try? FileLock.withExclusiveLock(for: Paths.settings) {
-            var current = loadUnlocked()
+        (try? updateChecked(mutate)) ?? AutoSettings()
+    }
+
+    static func updateChecked(_ mutate: (inout AutoSettings) -> Void) throws -> AutoSettings {
+        try FileLock.withExclusiveLock(for: Paths.settings) {
+            var current = try loadUnlocked()
             mutate(&current)
             try current.saveUnlocked()
             return current
-        }) ?? {
-            var fallback = AutoSettings()
-            mutate(&fallback)
-            return fallback
-        }()
+        }
     }
 
     @discardableResult
     static func updateAsync(_ mutate: @Sendable @escaping (inout AutoSettings) -> Void) async -> AutoSettings {
         (try? await FileLock.withExclusiveLockAsync(for: Paths.settings) {
-            var current = loadUnlocked()
+            var current = try loadUnlocked()
             mutate(&current)
             try current.saveUnlocked()
             return current
-        }) ?? {
-            var fallback = AutoSettings()
-            mutate(&fallback)
-            return fallback
-        }()
+        }) ?? AutoSettings()
     }
 
     func save() {
@@ -513,10 +512,13 @@ struct AgentState: Codable {
         kind == .fixes ? \.availableNotes : \.availableModulesNotes
     }
 
-    private static func loadUnlocked() -> AgentState {
-        guard let data = try? Data(contentsOf: Paths.state),
-              let s = try? JSONDecoder().decode(AgentState.self, from: data) else { return AgentState() }
-        return s
+    private static func loadUnlocked() throws -> AgentState {
+        do {
+            let data = try Data(contentsOf: Paths.state)
+            return try JSONDecoder().decode(AgentState.self, from: data)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return AgentState()
+        }
     }
 
     private func saveUnlocked() throws {
@@ -525,39 +527,31 @@ struct AgentState: Codable {
     }
 
     static func load() -> AgentState {
-        (try? FileLock.withExclusiveLock(for: Paths.state) { loadUnlocked() }) ?? AgentState()
+        (try? FileLock.withExclusiveLock(for: Paths.state) { try loadUnlocked() }) ?? AgentState()
     }
 
     static func loadAsync() async -> AgentState {
-        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) { loadUnlocked() }) ?? AgentState()
+        (try? await FileLock.withExclusiveLockAsync(for: Paths.state) { try loadUnlocked() }) ?? AgentState()
     }
 
     @discardableResult
     static func update(_ mutate: (inout AgentState) -> Void) -> AgentState {
         (try? FileLock.withExclusiveLock(for: Paths.state) {
-            var current = loadUnlocked()
+            var current = try loadUnlocked()
             mutate(&current)
             try current.saveUnlocked()
             return current
-        }) ?? {
-            var fallback = AgentState()
-            mutate(&fallback)
-            return fallback
-        }()
+        }) ?? AgentState()
     }
 
     @discardableResult
     static func updateAsync(_ mutate: @Sendable @escaping (inout AgentState) -> Void) async -> AgentState {
         (try? await FileLock.withExclusiveLockAsync(for: Paths.state) {
-            var current = loadUnlocked()
+            var current = try loadUnlocked()
             mutate(&current)
             try current.saveUnlocked()
             return current
-        }) ?? {
-            var fallback = AgentState()
-            mutate(&fallback)
-            return fallback
-        }()
+        }) ?? AgentState()
     }
 
     func save() {

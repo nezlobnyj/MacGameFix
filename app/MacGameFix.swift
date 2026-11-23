@@ -134,8 +134,15 @@ final class Model: ObservableObject {
     /// Posted when a setting the menu bar shows changes.
     static let settingsNotification = Notification.Name("io.github.macgamefix.settings")
 
-    func mutateSettings(_ change: (inout AutoSettings) -> Void) {
-        settings = AutoSettings.update(change)
+    @discardableResult
+    func mutateSettings(_ change: (inout AutoSettings) -> Void) -> Bool {
+        do {
+            settings = try AutoSettings.updateChecked(change)
+            return true
+        } catch {
+            status = "Settings could not be saved: \(error.localizedDescription)"
+            return false
+        }
     }
 
     init() {
@@ -259,7 +266,7 @@ final class Model: ObservableObject {
 
     /// Game Mode for CrossOver's games: the bundles and links put in place, or taken away.
     func setGameMode(_ on: Bool) {
-        mutateSettings { $0.gameMode = on }
+        guard mutateSettings({ $0.gameMode = on }) else { objectWillChange.send(); return }
         objectWillChange.send()
         Task {
             let line: String
@@ -276,7 +283,7 @@ final class Model: ObservableObject {
 
     /// The fan helper, installed (or brought up to date) or removed: macOS asks for the password.
     func setAWDL(_ on: Bool) {
-        mutateSettings { $0.suppressAWDL = on }
+        guard mutateSettings({ $0.suppressAWDL = on }) else { objectWillChange.send(); return }
         AWDL.refresh()
         if on && !AWDL.helperInstalled {
             repairAWDL()
@@ -312,7 +319,7 @@ final class Model: ObservableObject {
     /// Each game's compiled shaders kept whole, or left as macOS writes them. On, the games that are
     /// closed are done at once; the agent does the rest as each game closes.
     func setShaderCache(_ on: Bool) {
-        mutateSettings { $0.shaderCache = on }
+        guard mutateSettings({ $0.shaderCache = on }) else { objectWillChange.send(); return }
         objectWillChange.send()
         refreshShaders(keep: on)
     }
@@ -328,7 +335,7 @@ final class Model: ObservableObject {
 
     /// Games lists the fixes still being tested too, or stops listing them.
     func setTestingFixes(_ on: Bool) {
-        mutateSettings { $0.testingFixes = on }
+        guard mutateSettings({ $0.testingFixes = on }) else { objectWillChange.send(); return }
         loadCatalog()
         // Off: the fixes being tested leave the list at once, and with them their rows and
         // the notice above the tabs that names a game whose fix is behind. The look below
@@ -805,7 +812,7 @@ extension Model {
     /// CrossOver app is asked about first, since it changes the app.
     func setEngineOn(_ row: EngineRow, _ on: Bool) {
         if on, row.target.app != nil, !confirmApp([row]) { objectWillChange.send(); return }
-        setEngineKept(row, on)
+        guard mutateSettings({ $0.setKept(row.part, row.target.key, on) }) else { objectWillChange.send(); return }
         engineBatch([row], install: on)
     }
 
@@ -830,7 +837,9 @@ extension Model {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if on, rows.contains(where: { $0.target.app != nil }), !confirmApp(rows.filter { $0.target.app != nil }) { return }
-        for row in rows { setEngineKept(row, on) }
+        guard mutateSettings({ settings in
+            for row in rows { settings.setKept(row.part, row.target.key, on) }
+        }) else { objectWillChange.send(); return }
         engineBatch(rows, install: on)
     }
 

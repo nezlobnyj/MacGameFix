@@ -334,6 +334,20 @@ import Foundation
                      && mergedSettings.kept(.rosetta, runnerPath),
                      "interleaved AutoSettings updates must retain both user toggles and agent modulesKept/rosettaKept")
 
+        let corruptSettings = Data("{invalid".utf8)
+        try corruptSettings.write(to: Paths.settings)
+        var mutationCount = 0
+        do {
+            _ = try AutoSettings.updateChecked { _ in mutationCount += 1 }
+            preconditionFailure("corrupt settings must reject an update")
+        } catch {
+            precondition(mutationCount == 0, "a failed read must not invoke the mutation")
+            let remainingSettings = try Data(contentsOf: Paths.settings)
+            precondition(remainingSettings == corruptSettings,
+                         "a failed update must preserve corrupt settings for recovery")
+        }
+        try fm.removeItem(at: Paths.settings)
+
         // 2. Corrupt pad.json causes PadStore.load() to throw and prevents subsequent update paths from overwriting it.
         let corruptPad = Data("{ invalid json !!!".utf8)
         try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
