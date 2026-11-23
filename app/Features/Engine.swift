@@ -12,7 +12,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Foundation
-import SwiftUI
 
 /// A CrossOver the modules can go into: an app, or a NotProton runner.
 struct EngineTarget: Identifiable, Hashable {
@@ -121,14 +120,6 @@ enum EngineState: Equatable {
         case .noModules: return "Not available for this build yet"
         }
     }
-
-    var color: Color {
-        switch self {
-        case .installed: return .green
-        case .outdated, .half: return .orange
-        default: return .secondary
-        }
-    }
 }
 
 /// One CrossOver build the catalog carries modules for, from engine-modules.json.
@@ -154,13 +145,7 @@ enum Engine {
 
     /// A value of a CrossOver .conf file, written as "Key" = "value".
     static func confValue(_ key: String, in conf: String) -> String? {
-        for line in conf.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("\"\(key)\"") else { continue }
-            let parts = t.split(separator: "\"", omittingEmptySubsequences: false)
-            if parts.count >= 4 { return String(parts[3]) }
-        }
-        return nil
+        KeyValueParser.firstValue(forKey: key, in: conf)
     }
 
     /// What a CrossOver whose modules are only kept is told, wherever it is listed.
@@ -176,8 +161,6 @@ enum Engine {
         return (try? JSONDecoder().decode(Table.self, from: data))?.builds ?? []
     }
 
-    /// Every CrossOver app in /Applications and ~/Applications, and every
-    /// NotProton runner.
     /// The release, from the BuildTag CodeWeavers writes into every CrossOver's
     /// etc/CrossOver.conf ("cxpreview-20261006-rc2"); a stable one by its version.
     static func release(of root: URL, build: String) -> String {
@@ -276,16 +259,9 @@ enum Engine {
     static func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
 
     /// Whether a Wine of this CrossOver runs: its processes name its folder.
-    static func running(_ target: EngineTarget) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "args="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        guard (try? proc.run()) != nil else { return true }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).contains(target.root.path + "/")
+    static func running(_ target: EngineTarget, processSnapshot: String? = nil) -> Bool {
+        guard let snapshot = processSnapshot ?? ProcessRunner.runningCommands() else { return true }
+        return snapshot.contains(target.root.path + "/")
     }
 
     /// The agent's part. With the Wine modules on automatic it keeps each improvement
@@ -306,6 +282,7 @@ enum Engine {
         let seen = Set(state.engineSeen ?? [])
         var deferred = Set<String>()
         var events: [AgentEvent] = []
+        var processSnapshot: String?
         func once(_ key: String, _ message: String, failed: Bool) {
             guard state.engineNoted[key] != message else { return }
             state.engineNoted[key] = message
@@ -341,7 +318,8 @@ enum Engine {
                     once(noted, "\(target.name) needs \(needs). Install it from MacGameFix's Improvements tab.", failed: false)
                     continue
                 }
-                if running(target) {
+                if processSnapshot == nil { processSnapshot = ProcessRunner.runningCommands() ?? "" }
+                if running(target, processSnapshot: processSnapshot?.isEmpty == true ? nil : processSnapshot) {
                     if fresh { deferred.insert(path) }
                     continue
                 }
@@ -383,4 +361,3 @@ enum Engine {
         return found
     }
 }
-

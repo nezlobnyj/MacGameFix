@@ -99,19 +99,12 @@ enum AWDL {
     /// No privileged commands are accepted over the running service connection.
     static func repair() -> String? {
         guard let bundled, let executable = Bundle.main.executablePath else { return "This build has no AWDL helper." }
-        func shell(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let command = shell(bundled.path) + " --install " + shell(executable)
-        let literal = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", "do shell script \"\(literal)\" with prompt \"MacGameFix installs or repairs its AWDL suppression helper.\" with administrator privileges"]
-        process.standardOutput = pipe; process.standardError = pipe
-        do { try process.run() } catch { return error.localizedDescription }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus != 0 else { return nil }
-        let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return message.contains("-128") ? "Cancelled." : (message.isEmpty ? "AWDL helper installation failed." : message)
+        let command = ProcessRunner.shellQuote(bundled.path) + " --install " + ProcessRunner.shellQuote(executable)
+        return ProcessRunner.runElevated(
+            command: command,
+            prompt: "MacGameFix installs or repairs its AWDL suppression helper.",
+            failureMessage: "AWDL helper installation failed."
+        )
     }
 
     static func explanation(enabled: Bool, gameMode: Bool) -> String {

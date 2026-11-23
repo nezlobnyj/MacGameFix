@@ -41,24 +41,7 @@ enum GameMode {
     /// Runs off the UI thread. A stalled XPC reply must not hang the window or
     /// accumulate polling processes. This code only ever invokes `status`.
     private static func policyOutput(_ executable: String, arguments: [String]) -> String? {
-        let process = Process(), pipe = Pipe(), ended = DispatchSemaphore(value: 0)
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        var environment = ProcessInfo.processInfo.environment
-        environment["LC_ALL"] = "C"
-        process.environment = environment
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in ended.signal() }
-        do { try process.run() } catch { return nil }
-        if ended.wait(timeout: .now() + 3) == .timedOut {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
-            return nil
-        }
-        guard process.terminationStatus == 0 else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(decoding: data.prefix(16384), as: UTF8.self)
+        ProcessRunner.runWithTimeout(executable, arguments, timeout: 3, environment: ["LC_ALL": "C"])
     }
 
     static func readPolicyStatus() -> PolicyStatus {
@@ -98,8 +81,8 @@ enum GameMode {
         init(_ game: LibraryEntry) {
             id = game.id
             name = game.profile.name
-            folder = game.folder.resolvingSymlinksInPath().standardizedFileURL.path
-            executable = game.profile.executable?.resolvingSymlinksInPath().standardizedFileURL.path
+            folder = game.canonicalFolderPath
+            executable = game.profile.executable?.canonicalPath
         }
     }
     struct ExclusionFailure: LocalizedError {
@@ -110,14 +93,17 @@ enum GameMode {
     static var exclusionsFile: URL { Paths.support.appendingPathComponent("game-mode-exclusions.json") }
 
     static func exclusionData() throws -> Data {
-        guard FileManager.default.fileExists(atPath: exclusionsFile.path) else { return Data() }
-        let info = try FileManager.default.attributesOfItem(atPath: exclusionsFile.path)
-        guard info[.type] as? FileAttributeType == .typeRegular,
-              ((info[.size] as? NSNumber)?.intValue ?? 1048577) <= 1048576 else {
-            throw ExclusionFailure(message: "The Game Mode exclusions file must be a regular file no larger than 1 MB.")
+        do {
+            return try POSIXIO.readBoundedFile(
+                exclusionsFile,
+                maxBytes: 1048576,
+                tooLargeMessage: "The Game Mode exclusions file must be a regular file no larger than 1 MB."
+            )
+        } catch let err as TextError {
+            throw ExclusionFailure(message: err.message)
         }
-        return try Data(contentsOf: exclusionsFile)
     }
+
     static func excludedGames(in data: Data) throws -> [ExcludedGame] {
         if data.isEmpty { return [] }
         let games = try JSONDecoder().decode([ExcludedGame].self, from: data)
@@ -127,6 +113,7 @@ enum GameMode {
         }
         return games
     }
+
     static func saveExclusions(_ games: [ExcludedGame], replacing original: Data) throws {
         let lock: InstallLock
         do {
@@ -189,14 +176,7 @@ enum GameMode {
     }
 
     /// The user's temporary folder, as ntdll asks for it; MACGAMEFIX_TEMP_DIR for the tests.
-    static var temporary: URL {
-        if let dir = ProcessInfo.processInfo.environment["MACGAMEFIX_TEMP_DIR"] { return URL(fileURLWithPath: dir) }
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 else {
-            return URL(fileURLWithPath: NSTemporaryDirectory())
-        }
-        return URL(fileURLWithPath: String(cString: buffer))
-    }
+    static var temporary: URL { Paths.temporary }
 
     /// ntdll's folder for a loader: "winetemp-%llu-%llu-%lu-%lu", its inode, size,
     /// and modification time in seconds and nanoseconds.
@@ -250,8 +230,8 @@ enum GameMode {
                 // The arm64 loader is signed as the executable of its own wine.app, whose
                 // sealed resources a copy leaves behind: such a copy is signed again, ad hoc,
                 // with its entitlements, as NotProton's runners have it.
-                if !codesign(["-v", copy.path]) {
-                    _ = codesign(["--force", "--sign", "-", "--preserve-metadata=entitlements,flags,runtime", copy.path])
+                if ProcessRunner.runSilent("/usr/bin/codesign", ["-v", copy.path]) != 0 {
+                    _ = ProcessRunner.runSilent("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements,flags,runtime", copy.path])
                 }
                 try stamp.write(to: source, atomically: true, encoding: .utf8)
                 changed = true
@@ -325,11 +305,11 @@ enum GameMode {
             }
         }
         var uniqueCommon = Set<String>()
-        common = common.filter { uniqueCommon.insert($0.resolvingSymlinksInPath().standardizedFileURL.path).inserted }
-        var directories = PadExes.games(in: common).map { $0.folder.resolvingSymlinksInPath().standardizedFileURL }
+        common = common.filter { uniqueCommon.insert($0.canonicalPath).inserted }
+        var directories = PadExes.games(in: common).map { $0.folder.canonicalURL }
         for shortcut in shortcuts {
             guard let executable = shortcut.executable else { continue }
-            let resolved = executable.resolvingSymlinksInPath().standardizedFileURL
+            let resolved = executable.canonicalURL
             // A matching Steam install already covers bootstrap and children.
             if directories.contains(where: { resolved.path.hasPrefix($0.path + "/") }) { continue }
             let directory = shortcutDirectory(resolved)
@@ -407,7 +387,7 @@ enum GameMode {
         var names: [String: String] = [:]
         var blockedNames = Set<String>()
         func blocked(_ url: URL) -> Bool {
-            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            let path = url.canonicalPath
             return blockedTargets.contains(path) || blockedRoots.contains { path.hasPrefix($0 + "/") }
         }
         func include(_ url: URL) {
@@ -580,28 +560,11 @@ enum GameMode {
         return lstat(a.path, &sa) == 0 && lstat(b.path, &sb) == 0 && sa.st_ino == sb.st_ino && sa.st_dev == sb.st_dev
     }
 
-    private static func codesign(_ args: [String]) -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        p.arguments = args
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return false }
-        p.waitUntilExit()
-        return p.terminationStatus == 0
-    }
-
     /// Tells Launch Services about a bundle, as NotProton does for its launchers.
     private static func register(_ app: URL) {
         let tool = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
             + "LaunchServices.framework/Support/lsregister"
         guard FileManager.default.isExecutableFile(atPath: tool) else { return }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = ["-f", app.path]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try? p.run()
-        p.waitUntilExit()
+        _ = ProcessRunner.runSilent(tool, ["-f", app.path])
     }
 }

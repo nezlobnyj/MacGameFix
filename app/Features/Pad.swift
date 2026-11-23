@@ -114,18 +114,7 @@ struct PadOptions: Codable, Equatable, Hashable {
                    triggerL2Replace: triggerL2Replace == base.triggerL2Replace ? nil : triggerL2Replace)
     }
 
-    /// The lines the modules read, as engine/README.md lists them. Numbers with a
-    /// point whatever the language: the modules read them that way. A pad shown as
-    /// a DualShock 4 is written with bluetooth=wired whatever the Bluetooth row says:
-    /// the modules show the DualShock 4 only for a pad on a cable or shown as wired,
-    /// and a Bluetooth pad left as it is would stay a DualSense. Its XInput line is
-    /// always written, rumble or off (ds4XInputRumble): the modules take XInput's
-    /// rumble for such a pad only from the game's own file, and never make it an
-    /// XInput controller. Its edge line is always edge=edge: winebus.so lets pad_as
-    /// win over edge=dualsense, but winecoreaudio.so reads edge alone (0012), and
-    /// every game's edge=dualsense would name the audio device of a pad shown as a
-    /// DualShock 4 a DualSense's. The game's own file is read first, and its first
-    /// line with a key wins.
+    /// The lines the modules read, as engine/README.md lists them.
     var lines: [String] {
         var out: [String] = []
         if asDualShock4 == true {
@@ -166,8 +155,6 @@ struct PadOptions: Codable, Equatable, Hashable {
     /// In words, for the list: what these options change.
     var summary: [String] {
         var out: [String] = []
-        // Shown as a DualShock 4, Bluetooth is a cable and the Edge's identity does not apply: the words would say
-        // otherwise.
         let ds4 = asDualShock4 == true
         if let v = bluetoothAsCable, !ds4 { out.append(v ? "Bluetooth as a cable" : "Bluetooth as it is") }
         if let v = fullMotorPower { out.append(v ? "full motor power" : "the game's motor power") }
@@ -177,7 +164,6 @@ struct PadOptions: Codable, Equatable, Hashable {
         if let v = edgeHapticsGainCable { out.append("Edge haptics \(PadOptions.times(v)) on a cable") }
         if let v = hapticsGainBluetooth { out.append("DualSense haptics \(PadOptions.times(v)) over Bluetooth") }
         if let v = edgeHapticsGainBluetooth { out.append("Edge haptics \(PadOptions.times(v)) over Bluetooth") }
-        // Shown as a DualShock 4, XInput carries the game's rumble or nothing (ds4XInputRumble).
         if ds4 {
             out.append(ds4XInputRumble == true ? "XInput's rumble" : "no XInput")
         } else if let v = xinput {
@@ -204,9 +190,7 @@ extension PadOptions {
         case hapticsGainCable, edgeHapticsGainCable, hapticsGainBluetooth, edgeHapticsGainBluetooth
         case xinput, rumbleHaptics, triggerR2, triggerL2, triggerR2WithL2, triggerL2WithR2
         case triggerR2Replace, triggerL2Replace
-        /// Before the three modes: XInput's rumble on or off.
         case xinputRumble
-        /// Before the two connections had their own: one gain per pad, for both.
         case hapticsGain, edgeHapticsGain
     }
 
@@ -421,158 +405,6 @@ enum SteamStore {
     }
 }
 
-/// A Steam app, a non-store game added to Steam, or a CrossOver shortcut.
-struct InstalledGame: Hashable, Identifiable, Sendable {
-    let appid: String
-    var name: String
-    /// Steam's shortcut game ID is retained for profiles written by Wine.
-    var nonSteam = false
-    var executable: URL? = nil
-    var launchScript: URL? = nil
-    var bottle: URL? = nil
-    var iconURL: URL? = nil
-    var id: String { appid }
-    var isSteam: Bool { !LocalGames.isLocalID(appid) }
-}
-
-/// Added folders are shared with the background agent through the app's defaults.
-/// Local profiles use a reserved 19-digit numeric namespace understood by the
-/// existing Wine modules, without sending invented app IDs to Steam services.
-enum LocalGames {
-    static var folders: [URL] {
-        let added = (UserDefaults.standard.stringArray(forKey: "extraFolders") ?? []).map { URL(fileURLWithPath: $0) }
-        var seen = Set<String>()
-        return (added + Libraries.bottleRoots()).filter {
-            seen.insert($0.resolvingSymlinksInPath().standardizedFileURL.path).inserted
-        }
-    }
-
-    static func profileID(_ executable: URL) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in executable.resolvingSymlinksInPath().standardizedFileURL.path.utf8 {
-            hash = (hash ^ UInt64(byte)) &* 0x100000001b3
-        }
-        let id = "9" + String(format: "%018llu", hash % 1_000_000_000_000_000_000)
-        // Steam shortcuts also use 64-bit IDs; reserve their low-word marker.
-        return SteamShortcuts.isGameID(id) ? String(UInt64(id)! + 1) : id
-    }
-
-    static func isLocalID(_ id: String) -> Bool {
-        id.count == 19 && id.hasPrefix("9") && !SteamShortcuts.isGameID(id)
-    }
-    static func identityLabel(_ id: String) -> String {
-        isLocalID(id) ? "Local profile \(id)" : SteamGames.label(id)
-    }
-
-    /// Local games come exclusively from CrossOver's named launchers.
-    static func catalog(shortcuts: [InstalledGame]? = nil) -> [InstalledGame] {
-        let shortcuts = shortcuts ?? CrossOverShortcuts.installed()
-        return Dictionary(shortcuts.map { ($0.appid, $0) }, uniquingKeysWith: { a, _ in a })
-            .values.sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
-    }
-
-}
-
-enum SteamGames {
-    /// Steamworks' redistributables and such, which are not games.
-    static let notGames: Set<String> = ["228980"]
-
-    /// Both tabs and the agent use the same Steam/shortcut identity merge.
-    static func installed(extra: [URL] = LocalGames.folders) -> [InstalledGame] {
-        GameLibrary.profiles(GameLibrary.assemble(steam: ProbeGames.steam(extra: extra),
-                                                 shortcuts: CrossOverShortcuts.installed(), hits: []))
-    }
-
-    /// How a report or an issue names a game: its Steam app id, or what it is
-    /// when it is a game outside Steam.
-    static func label(_ appid: String) -> String {
-        SteamShortcuts.isGameID(appid) ? "a non-Steam game added to Steam, game id \(appid)" : "Steam app \(appid)"
-    }
-
-    /// The top-level "key" "value" pairs of an appmanifest.
-    static func manifest(_ text: String) -> [String: String] {
-        var fields: [String: String] = [:]
-        for line in text.split(separator: "\n") {
-            let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
-            guard parts.count >= 5 else { continue }
-            let key = String(parts[1]).lowercased()
-            if fields[key] == nil { fields[key] = String(parts[3]) }
-        }
-        return fields
-    }
-}
-
-/// The games outside Steam the user added to Steam ("Add a Non-Steam Game"), from
-/// each account's config/shortcuts.vdf. Steam starts one with SteamGameId set to
-/// the shortcut's game id, (app id << 32) | 0x02000000, and that is the id the
-/// modules log and read pad.d/<id>.conf by (measured 2026-11-13: FC 27, app id
-/// 4227251710, logged as game=18155907846443630592).
-enum SteamShortcuts {
-    static func all() -> [InstalledGame] {
-        let userdata = Paths.home.appendingPathComponent("Library/Application Support/Steam/userdata")
-        var found: [String: InstalledGame] = [:]
-        for user in ((try? FileManager.default.contentsOfDirectory(atPath: userdata.path)) ?? []).sorted() {
-            let file = userdata.appendingPathComponent(user).appendingPathComponent("config/shortcuts.vdf")
-            guard let data = try? Data(contentsOf: file) else { continue }
-            for game in games(in: data) where found[game.appid] == nil { found[game.appid] = game }
-        }
-        return Array(found.values)
-    }
-
-    static func gameID(_ appid: UInt32) -> String { String((UInt64(appid) << 32) | 0x0200_0000) }
-
-    /// Whether an id is a shortcut's game id rather than a Steam app id.
-    static func isGameID(_ id: String) -> Bool {
-        guard let n = UInt64(id), n > UInt64(UInt32.max) else { return false }
-        return n & 0xFFFF_FFFF == 0x0200_0000
-    }
-
-    /// Each shortcut of a binary shortcuts.vdf with an app id and a name.
-    static func games(in data: Data) -> [InstalledGame] {
-        let bytes = [UInt8](data)
-        var i = 0
-        func cstring() -> String? {
-            guard let end = bytes[i...].firstIndex(of: 0) else { return nil }
-            let s = String(decoding: bytes[i..<end], as: UTF8.self)
-            i = end + 1
-            return s
-        }
-        // A map's fields, by key in lower case; a nested map's own fields are
-        // gathered in maps, by its key, for the shortcuts under "shortcuts".
-        func map(depth: Int) -> (fields: [String: Any], maps: [[String: Any]])? {
-            var fields: [String: Any] = [:], maps: [[String: Any]] = []
-            while i < bytes.count {
-                let type = bytes[i]; i += 1
-                if type == 0x08 { return (fields, maps) }
-                guard let key = cstring()?.lowercased() else { return nil }
-                switch type {
-                case 0x00:
-                    guard depth < 8, let inner = map(depth: depth + 1) else { return nil }
-                    maps.append(inner.fields)
-                    if key == "shortcuts" { return (fields, inner.maps) }
-                case 0x01:
-                    guard let value = cstring() else { return nil }
-                    fields[key] = value
-                case 0x02:
-                    guard i + 4 <= bytes.count else { return nil }
-                    fields[key] = UInt32(bytes[i]) | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 3]) << 24
-                    i += 4
-                default:
-                    return nil
-                }
-            }
-            return (fields, maps)
-        }
-        guard let top = map(depth: 0) else { return [] }
-        return top.maps.compactMap { entry in
-            guard let appid = entry["appid"] as? UInt32, appid != 0,
-                  let name = (entry["appname"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty
-            else { return nil }
-            return InstalledGame(appid: gameID(appid), name: name, nonSteam: true)
-        }
-    }
-}
-
 /// Everything the Game Feel tab keeps, in pad.json.
 struct PadStore: Codable, Equatable {
     var defaults = PadOptions.firstRun
@@ -609,35 +441,8 @@ struct PadStore: Codable, Equatable {
     }
 
     private static func loadUnlocked() throws -> PadStore {
-        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        if fd < 0 {
-            if errno == ENOENT { return PadStore() }
-            throw FileLock.Failure.open(file.path, errno)
-        }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size >= 0,
-              st.st_size <= 64 * 1024 * 1024 else {
-            throw FileLock.Failure.io(file.path, errno != 0 ? errno : EFTYPE)
-        }
-        let total = Int(st.st_size)
-        var data = Data(count: total)
-        var offset = 0
-        let ok = data.withUnsafeMutableBytes { raw -> Bool in
-            guard let base = raw.baseAddress else { return total == 0 }
-            while offset < total {
-                let n = read(fd, base.advanced(by: offset), total - offset)
-                if n > 0 { offset += n }
-                else if n == 0 { return false }
-                else if errno == EINTR { continue }
-                else { return false }
-            }
-            return true
-        }
-        guard ok else {
-            throw FileLock.Failure.io(file.path, errno != 0 ? errno : EIO)
+        guard let data = try POSIXIO.readRegularFileNoFollowThrowing(file, maxBytes: 64 * 1024 * 1024) else {
+            return PadStore()
         }
         return try JSONDecoder().decode(PadStore.self, from: data)
     }
@@ -691,11 +496,6 @@ struct PadStore: Codable, Equatable {
         }
     }
 
-    /// What a game gets without options of its own: its preset, over what the
-    /// store says of it, over every game's. A game the store does not list as
-    /// supporting the DualSense reads XInput, and gets the pad as an XInput
-    /// controller; one it does list speaks Sony and keeps every game's (XInput's
-    /// rumble on the motors). A preset is a measured exception.
     func base(_ appid: String, presets: [String: PadPreset]) -> PadOptions {
         (presets[appid]?.options ?? PadOptions()).over(PadStore.rule(games[appid]?.dualSense)).over(defaults)
     }
@@ -843,22 +643,11 @@ extension PadStore {
     /// written ~, and nothing names another game.
     func report(appid: String, name: String, presets: [String: PadPreset],
                 engines: [(name: String, build: String, state: String)], now: Date = Date()) -> String {
-        func shell(_ args: [String]) -> String {
-            let p = Process(), pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: args[0])
-            p.arguments = Array(args.dropFirst())
-            p.standardOutput = pipe
-            p.standardError = FileHandle.nullDevice
-            guard (try? p.run()) != nil else { return "" }
-            p.waitUntilExit()
-            return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         let stamp = ISO8601DateFormatter().string(from: now)
         var out = "# MacGameFix report: \(name)\n\n"
         out += "- Made: \(stamp)\n"
         out += "- MacGameFix \(Catalog.appVersion); macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
-            + "\(shell(["/usr/sbin/sysctl", "-n", "hw.model"]))\n"
+            + "\(ProcessRunner.sysctlString("hw.model"))\n"
         out += "- Game: \(name), \(LocalGames.identityLabel(appid))\n"
         switch games[appid]?.dualSense {
         case true?: out += "- Steam store: lists the DualSense (category 57)\n"
@@ -887,26 +676,6 @@ extension PadStore {
             out = out.replacingOccurrences(of: home, with: "~")
         }
         return out
-    }
-}
-
-// MARK: - A new issue, filled in
-
-enum Issue {
-    /// A new issue on GitHub with one of the repository's forms, the given fields
-    /// filled in by their ids.
-    static func new(template: String, _ fields: KeyValuePairs<String, String>) -> URL? {
-        new(template: template, fields: fields.map { ($0.key, $0.value) })
-    }
-
-    /// The same, from fields gathered as they are known, so one left unset is not sent.
-    static func new(template: String, fields: [(String, String)]) -> URL? {
-        var issue = URLComponents(string: "https://github.com/MathiasKowoll/MacGameFix/issues/new")!
-        issue.queryItems = [URLQueryItem(name: "template", value: template)]
-            + fields.map { URLQueryItem(name: $0.0, value: $0.1) }
-        // URLComponents leaves a plus as it is, and GitHub reads it as a space ("1.5+2.5").
-        issue.percentEncodedQuery = issue.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        return issue.url
     }
 }
 
@@ -951,10 +720,6 @@ extension PadStore {
 struct PadSession {
     var controller: String?
     var connection: String?
-    /// What the game was shown instead of the pad, as the list of games played for
-    /// vibration names it: "DualShock 4" or "DualSense", from the modules' "DualSense Edge
-    /// (shown as a DualShock 4)" (0013) or "... (shown as a DualSense)" (0004, 0005). It is
-    /// one pad's, so nil with the controller too; nil for a pad shown as itself.
     var shownAs: String?
 
     init(appid: String, log: String) {
@@ -977,13 +742,6 @@ struct PadSession {
 
 // MARK: - Which game an exe is, in a CrossOver bottle
 
-/// In a CrossOver bottle nothing tells a game's process its Steam app id: Wine
-/// gives a process the Unix environment of its parent, and Steam's variables
-/// stay in the Windows one. CrossOver runs each process as a link named after
-/// its exe, though, so the modules look that name up here: "<exe in lower
-/// case>=<profile id>" for Steam executables and CrossOver shortcut targets.
-/// An exe name two profiles share (a crash reporter or an engine's launcher)
-/// is left out; an explicit local launch supplies its exact profile instead.
 enum PadExes {
     static var file: URL { Paths.support.appendingPathComponent("pad-exes.conf") }
     private static let header = "# Written by MacGameFix (shortcut profiles); read by its Wine modules in a CrossOver bottle.\n"
@@ -1023,7 +781,7 @@ enum PadExes {
                 }
                 guard url.pathExtension.lowercased() == "exe",
                       (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                found.insert(url.resolvingSymlinksInPath().standardizedFileURL)
+                found.insert(url.canonicalURL)
             }
         }
         return found.sorted { $0.path < $1.path }
@@ -1060,11 +818,7 @@ enum PadExes {
             // Map only the selected executable, not its neighbours' helper programs.
             games.append((local.appid, executable))
         }
-        // FNV-1a, which is the same in every launch (Swift's Hasher is not).
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in games.map({ "\($0.appid)\t\($0.folder.path)\n" }).joined().utf8 {
-            hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
-        }
+        let hash = FNV1a.hash64(games.map { "\($0.appid)\t\($0.folder.path)\n" }.joined())
         let stamp = "# games: \(games.count), \(String(hash, radix: 16))\n"
         let current = try? String(contentsOf: file, encoding: .utf8)
         let written = (try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
@@ -1079,37 +833,6 @@ enum PadExes {
         try? fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
         try? text.write(to: file, atomically: true, encoding: .utf8)
         return true
-    }
-}
-
-/// Runs the originating CrossOver shortcut wrapper, preserving its engine,
-/// Windows .lnk arguments and working-directory behavior.
-enum LocalGameLaunch {
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    static func environment(game: InstalledGame, inherited: [String: String]) throws -> [String: String] {
-        guard let bottle = game.bottle else { throw Failure(message: "This shortcut has no originating bottle. Use Look Again to refresh it.") }
-        var env = inherited
-        env["WINEPREFIX"] = bottle.path
-        env["CX_BOTTLE"] = bottle.lastPathComponent
-        env["CX_BOTTLE_PATH"] = bottle.deletingLastPathComponent().path
-        return env
-    }
-
-    static func start(game: InstalledGame) throws {
-        guard let script = game.launchScript, let bottle = game.bottle,
-              FileManager.default.fileExists(atPath: script.path),
-              FileManager.default.fileExists(atPath: bottle.appendingPathComponent("cxbottle.conf").path) else {
-            throw Failure(message: "The originating CrossOver shortcut or bottle is missing. Use Look Again to refresh it.")
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path]
-        process.environment = try environment(game: game, inherited: ProcessInfo.processInfo.environment)
-        try process.run()
     }
 }
 
@@ -1272,114 +995,5 @@ enum LocalBottleProfiles {
             }
         }
         return notes
-    }
-}
-
-/// Reads CrossOver's launcher metadata; never executes a shortcut or its script.
-enum CrossOverShortcuts {
-    static func words(_ text: String) -> [String]? {
-        var words: [String] = [], word = ""
-        var quote: Character?, escaped = false, started = false
-        for char in text {
-            if escaped { word.append(char); escaped = false; started = true; continue }
-            if char == "\\", quote != "'" { escaped = true; continue }
-            if let current = quote {
-                if char == current { quote = nil } else { word.append(char) }
-                started = true
-            } else if char == "\"" || char == "'" { quote = char; started = true }
-            else if char.isWhitespace {
-                if started { words.append(word); word = ""; started = false }
-            } else { word.append(char); started = true }
-        }
-        guard quote == nil, !escaped else { return nil }
-        if started { words.append(word) }
-        return words
-    }
-
-    /// MS-SHLLINK LinkInfo local path, with bounds checks and Unicode support.
-    /// https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/6813269d-0cc8-4be2-933f-e96e8e3412dc
-    static func linkTarget(_ data: Data) -> String? {
-        let bytes = Array(data)
-        func integer(_ offset: Int, _ count: Int = 4) -> Int? {
-            guard offset >= 0, offset <= bytes.count - count else { return nil }
-            return (0..<count).reduce(0) { $0 | Int(bytes[offset + $1]) << ($1 * 8) }
-        }
-        guard bytes.count >= 76, integer(0) == 76,
-              Array(bytes[4..<20]) == [1,20,2,0,0,0,0,0,192,0,0,0,0,0,0,70],
-              let flags = integer(20), flags & 2 != 0 else { return nil }
-        var start = 76
-        if flags & 1 != 0 {
-            guard let size = integer(start, 2) else { return nil }
-            start += 2 + size
-        }
-        guard let size = integer(start), size >= 28, start <= bytes.count - size,
-              let header = integer(start + 4), header >= 28, header <= size,
-              let infoFlags = integer(start + 8), infoFlags & 1 != 0 else { return nil }
-        func string(_ field: Int, unicode: Bool) -> String? {
-            guard let offset = integer(start + field), offset >= header, offset < size else { return nil }
-            let begin = start + offset, limit = start + size, step = unicode ? 2 : 1
-            var end = begin
-            while end + step <= limit {
-                if bytes[end] == 0 && (!unicode || bytes[end + 1] == 0) {
-                    let data = Data(bytes[begin..<end])
-                    return String(data: data, encoding: unicode ? .utf16LittleEndian : .windowsCP1252)
-                }
-                end += step
-            }
-            return nil
-        }
-        if header >= 36, let path = string(28, unicode: true), !path.isEmpty { return path }
-        return string(16, unicode: false)
-    }
-
-    static func installed(directory: URL = Libraries.programsFolder(),
-                          bottles: [URL] = Libraries.bottles()) -> [InstalledGame] {
-        let fm = FileManager.default
-        guard let walk = fm.enumerator(at: directory, includingPropertiesForKeys: nil,
-                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
-        var found: [String: InstalledGame] = [:]
-        for case let app as URL in walk where app.pathExtension.lowercased() == "app" {
-            guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-                  let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-                  let command = info["CrossOverHelperCommand"] as? String,
-                  let commandWords = words(command), let first = commandWords.first else { continue }
-            var script = URL(fileURLWithPath: first)
-            var bottle: URL?
-            if let range = script.path.range(of: "/desktopdata/") {
-                let candidate = URL(fileURLWithPath: String(script.path[..<range.lowerBound]), isDirectory: true)
-                if fm.fileExists(atPath: candidate.appendingPathComponent("cxbottle.conf").path) { bottle = candidate }
-                else if let name = info["CXHelperAppBottleName"] as? String {
-                    let matches = bottles.filter { $0.lastPathComponent == name }
-                    if matches.count == 1 {
-                        bottle = matches[0]
-                        script = matches[0].appendingPathComponent("desktopdata/" + String(script.path[range.upperBound...]))
-                    }
-                }
-            }
-            guard let bottle, let text = try? String(contentsOf: script, encoding: .utf8),
-                  let exec = text.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("exec ") }),
-                  let args = words(String(exec)), let index = args.firstIndex(of: "--start"), index + 1 < args.count,
-                  var target = Libraries.translate(args[index + 1], inBottle: bottle) else { continue }
-            if target.pathExtension.lowercased() == "lnk" {
-                guard let link = try? Data(contentsOf: target), let path = linkTarget(link),
-                      let executable = Libraries.translate(path, inBottle: bottle) else { continue }
-                target = executable
-            }
-            guard target.pathExtension.lowercased() == "exe", fm.fileExists(atPath: target.path) else { continue }
-            target = target.resolvingSymlinksInPath().standardizedFileURL
-            let id = LocalGames.profileID(target)
-            // Finder's filename takes precedence over stale CFBundleName metadata.
-            let name = app.deletingPathExtension().lastPathComponent
-            let iconURL: URL? = (info["CFBundleIconFile"] as? String).flatMap { name in
-                let filename = (name as NSString).pathExtension.isEmpty ? name + ".icns" : name
-                let icon = app.appendingPathComponent("Contents/Resources").appendingPathComponent(filename)
-                return fm.fileExists(atPath: icon.path) ? icon : nil
-            }
-            if found[id] == nil {
-                found[id] = InstalledGame(appid: id, name: name, executable: target, launchScript: script,
-                                          bottle: bottle.resolvingSymlinksInPath(), iconURL: iconURL)
-            }
-        }
-        return found.values.sorted { ($0.name, $0.appid) < ($1.name, $1.appid) }
     }
 }

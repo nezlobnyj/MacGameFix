@@ -41,19 +41,22 @@ enum Fans {
     }
 
     static func selectionText() throws -> String {
-        guard FileManager.default.fileExists(atPath: selectionFile.path) else { return "" }
-        let attributes = try FileManager.default.attributesOfItem(atPath: selectionFile.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              ((attributes[.size] as? NSNumber)?.intValue ?? 65537) <= 65536 else {
-            throw SelectionFailure(message: "The fan selection file must be a regular file no larger than 64 KB.")
+        do {
+            let data = try POSIXIO.readBoundedFile(
+                selectionFile,
+                maxBytes: 65536,
+                tooLargeMessage: "The fan selection file must be a regular file no larger than 64 KB."
+            )
+            return data.isEmpty ? "" : String(decoding: data, as: UTF8.self)
+        } catch let err as TextError {
+            throw SelectionFailure(message: err.message)
         }
-        return try String(contentsOf: selectionFile, encoding: .utf8)
     }
 
     static func executablePaths(in text: String) -> Set<String> {
         Set(text.components(separatedBy: .newlines).compactMap { line in
             guard line.hasPrefix("/"), line.lowercased().hasSuffix(".exe") else { return nil }
-            return URL(fileURLWithPath: line).resolvingSymlinksInPath().standardizedFileURL.path
+            return URL(fileURLWithPath: line).canonicalPath
         })
     }
 
@@ -93,8 +96,8 @@ enum Fans {
     /// What a helper answers to --version, or nil when it does not say.
     static func version(of helper: URL) -> Int? {
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { return nil }
-        let (status, output) = run(helper.path, ["--version"], environment: [:])
-        return status == 0 ? Int(output) : nil
+        let result = ProcessRunner.run(helper.path, ["--version"])
+        return result.status == 0 ? Int(result.output) : nil
     }
 
     /// Installs or updates the helper, or removes it, as root: macOS asks for the password.
@@ -104,43 +107,25 @@ enum Fans {
             return "This build of MacGameFix carries no fan helper."
         }
         let verb = install ? "--install" : "--remove"
-        let status: Int32
-        let output: String
         if !prefix.isEmpty {
             // The tests: no root, no prompt, nothing started.
-            (status, output) = run(bundled.path, [verb], environment: ["MGF_FANS_PREFIX": prefix])
-        } else {
-            let quoted = "\"" + bundled.path.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"") + "\""
-            let script = "do shell script (quoted form of \(quoted)) & \" \(verb)\" with prompt "
-                + "\"MacGameFix \(install ? "installs" : "removes") the helper that runs the fans at full speed for the games that ask.\" "
-                + "with administrator privileges"
-            (status, output) = run("/usr/bin/osascript", ["-e", script], environment: [:])
+            let result = ProcessRunner.run(bundled.path, [verb], environment: ["MGF_FANS_PREFIX": prefix])
+            if result.status == 0 {
+                stageNotProtonRow(install)
+                return nil
+            }
+            return result.output.isEmpty ? "The helper could not be \(install ? "installed" : "removed")." : result.output
         }
-        if status == 0 {
+        let command = ProcessRunner.shellQuote(bundled.path) + " " + verb
+        let error = ProcessRunner.runElevated(
+            command: command,
+            prompt: "MacGameFix \(install ? "installs" : "removes") the helper that runs the fans at full speed for the games that ask.",
+            failureMessage: "The helper could not be \(install ? "installed" : "removed")."
+        )
+        if error == nil {
             stageNotProtonRow(install)
-            return nil
         }
-        // -128: the user cancelled the password prompt.
-        if output.contains("-128") { return "Cancelled." }
-        return output.isEmpty ? "The helper could not be \(install ? "installed" : "removed")." : output
-    }
-
-    private static func run(_ executable: String, _ arguments: [String], environment: [String: String]) -> (Int32, String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
-        var env = ProcessInfo.processInfo.environment
-        for (k, v) in environment { env[k] = v }
-        proc.environment = env
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        do { try proc.run() } catch { return (-1, error.localizedDescription) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (proc.terminationStatus, text)
+        return error
     }
 
     /// The row "Fans at full speed" in NotProton's panel, for the games started through it.

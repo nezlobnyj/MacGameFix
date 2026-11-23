@@ -1,40 +1,5 @@
 // MacGameFix updating itself.
 //
-// The catalogs reach an installed app on their own (Automation.swift). The app
-// did not: somebody on an older one never learned there was a newer, and what a
-// new app brings (a tab, an option, a fix the old one cannot install) stayed
-// unseen. This asks whether there is a newer MacGameFix, and puts it in this
-// one's place when the user says so.
-//
-// WHO IS ASKED. MacGameFix's service, which keeps a table of the versions and
-// where each one's zip is on GitHub; and GitHub's API when the service gives no
-// answer, or in a build that was not given the service (a build of somebody
-// else's, a development build). GitHub's API gives an address without an
-// account 60 answers an hour, which is why it is the second.
-//
-// The service answers this app's own OAuth client and nobody else: the app asks
-// for a token with the client's key (client credentials) and reads the table
-// with it. The key reaches the build from outside the repository
-// (build-app.sh) and is in every copy of the app, so it is not a secret: it
-// names the app, and the service lets that client read the table and nothing
-// more.
-//
-// WHAT IS TRUSTED. Neither of them, nor the checksum either gives: they say
-// where a zip is, and a wrong answer must end in a refusal here, not in an
-// installed app. The downloaded app must carry a valid
-// signature with this app's own identifier and this app's own team's Developer
-// ID (the team is read from the running app, so a build somebody else signs
-// takes only that somebody's builds), and its version must be the one offered
-// and newer than this one, so an older MacGameFix is never put back. An ad hoc
-// build has no team to ask for and never replaces itself: it is told there is a
-// newer one and where.
-//
-// HOW IT IS PUT IN PLACE. The zip is unpacked beside nothing the user sees, in
-// the folder macOS gives for replacing an item on the app's own volume. Nothing
-// is changed until the user asks for the relaunch: then the running app is
-// moved out, the new one moved in (back again if that fails), the agent started
-// from the new one, and the window opened again once this process has ended.
-//
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -48,14 +13,9 @@ enum AppUpdate {
     struct Offer: Equatable {
         let version: String
         let zip: URL
-        /// The zip's SHA-256 as the site gives it, or where the release's
-        /// MacGameFix-<version>.zip.sha256 is: with either, a damaged download is
-        /// told apart from an app that is not MacGameFix's.
         var sha256: String? = nil
         var sha256File: URL? = nil
-        /// The release's page: its notes, and the app for whoever takes it by hand.
         let page: URL?
-        /// The release's notes, when whoever answered gave them (Notes reads them).
         var notes: String? = nil
     }
 
@@ -93,12 +53,8 @@ enum AppUpdate {
         }
     }
 
-    /// The latest release that is not a pre-release, whatever release this build
-    /// takes its catalogs from: a pre-release build learns of the final one here.
     static let latest = URL(string: "https://api.github.com/repos/MathiasKowoll/MacGameFix/releases/latest")!
 
-    /// Where to look: GitHub, unless the tests name a folder holding release.json,
-    /// written as GitHub's API writes a release.
     static var source: URL {
         ProcessInfo.processInfo.environment["MACGAMEFIX_APP_SOURCE"]
             .map { URL(fileURLWithPath: $0).appendingPathComponent("release.json") } ?? latest
@@ -106,12 +62,6 @@ enum AppUpdate {
 
     // MARK: The service
 
-    /// Where the service is and the key of the app's client there: what the build was
-    /// given (Info.plist, from build-app.sh), or MACGAMEFIX_UPDATES_BASE and
-    /// MACGAMEFIX_UPDATES_SECRET for the tests and a development backend. nil in a
-    /// build that was given neither, which asks GitHub. A test that names its own
-    /// release (MACGAMEFIX_APP_SOURCE) asks no service but one it names as well: the
-    /// address the build was given is left alone, so no test reaches the real one.
     static var service: (base: URL, secret: String)? {
         let env = ProcessInfo.processInfo.environment
         let given = env["MACGAMEFIX_APP_SOURCE"] == nil
@@ -125,12 +75,10 @@ enum AppUpdate {
     static let client = "Itsomax_MacGameFix_Updates"
     static let scope = "Itsomax.MacGameFix.AppReleases"
 
-    /// The service's answer saved in a file, for the tests that ask nobody.
     static var saved: URL? {
         ProcessInfo.processInfo.environment["MACGAMEFIX_APP_SITE"].map { URL(fileURLWithPath: $0) }
     }
 
-    /// One row of the service's table, as it answers: the fields read here.
     private struct Row: Decodable {
         let version: String
         let downloadUrl: URL
@@ -151,8 +99,6 @@ enum AppUpdate {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 
-    /// A token for the app's client, kept until two minutes before it ends and asked
-    /// for again only then; `fresh` asks now, after the service refused the one held.
     private static func bearer(_ service: (base: URL, secret: String), fresh: Bool = false) async throws -> String {
         if !fresh, let kept = held.withLock({ token }), kept.until > Date() { return kept.value }
         var request = URLRequest(url: service.base.appendingPathComponent("connect/token"))
@@ -163,7 +109,6 @@ enum AppUpdate {
                            URLQueryItem(name: "client_id", value: client),
                            URLQueryItem(name: "client_secret", value: service.secret),
                            URLQueryItem(name: "scope", value: scope)]
-        // A form's "+" is a space: one inside the key must go as %2B.
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         struct Answer: Decodable { let access_token: String; let expires_in: Double? }
         let (status, body) = try await send(request)
@@ -174,9 +119,6 @@ enum AppUpdate {
         return answer.access_token
     }
 
-    /// The latest version the service's table has. A token the service refuses is
-    /// asked for once more; anything else that is not an answer throws, and GitHub is
-    /// asked instead.
     private static func latestRow() async throws -> Row {
         if let saved { return try JSONDecoder().decode(Row.self, from: try Data(contentsOf: saved)) }
         guard let service else { throw Updater.Failure.missing("the service's address") }
@@ -206,9 +148,6 @@ enum AppUpdate {
         return url
     }
 
-    /// The newer MacGameFix there is, or nil when this one is the latest. The service
-    /// is asked first and what it says is taken; GitHub is asked only when it gives no
-    /// answer that can be read, or names a download over anything but HTTPS.
     static func check(current: String = Catalog.appVersion) async throws -> Offer? {
         if saved != nil || service != nil, let row = try? await latestRow(),
            allowedDownload(row.downloadUrl) {
@@ -219,8 +158,6 @@ enum AppUpdate {
         return try await checkGitHub(current: current)
     }
 
-    /// The same from GitHub's latest release, or nil: this one is it, or the release
-    /// has no app zip under its version's name.
     static func checkGitHub(current: String = Catalog.appVersion) async throws -> Offer? {
         let release = try await Updater.release(at: source)
         guard let tag = release.tag_name else { return nil }
@@ -237,9 +174,6 @@ enum AppUpdate {
                      page: allowedPage(release.html_url), notes: release.body)
     }
 
-    /// Why this copy cannot put another in its own place, or nil when it can. It is
-    /// asked before anything is downloaded, so the user is sent to the release's
-    /// page instead of to a failure.
     static func whyNot(_ app: URL = Bundle.main.bundleURL) -> String? {
         if app.path.contains("/AppTranslocation/") {
             return "macOS is running this copy from a read-only place. Move MacGameFix to the Applications "
@@ -256,8 +190,6 @@ enum AppUpdate {
         return nil
     }
 
-    /// The team whose Developer ID signed an app, or nil for an ad hoc signature
-    /// or none.
     static func team(of app: URL) -> String? {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { return nil }
@@ -268,14 +200,11 @@ enum AppUpdate {
         return team
     }
 
-    /// An app whose every file is what its signature sealed, signed with `team`'s
-    /// Developer ID under `identifier`. Throws what macOS says is wrong with it.
     static func verify(_ app: URL, identifier: String, team: String) throws {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else {
             throw Failure.signature("macOS cannot read it as an app")
         }
-        // Apple's own wording of "a Developer ID Application certificate of this team".
         let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
             + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
             + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
@@ -291,9 +220,6 @@ enum AppUpdate {
         }
     }
 
-    /// Downloads the offered app and checks it: the release's checksum, the
-    /// signature, the version, and the macOS it asks for. Nothing of this app is
-    /// touched; what comes back waits for install(_:over:).
     static func prepare(_ offer: Offer, for app: URL = Bundle.main.bundleURL,
                         current: String = Catalog.appVersion) async throws -> Ready {
         if let why = whyNot(app) { throw Failure.place(why) }
@@ -315,14 +241,9 @@ enum AppUpdate {
             let file = staging.appendingPathComponent("update.zip")
             try zip.write(to: file)
             let unpacked = staging.appendingPathComponent("new")
-            let ditto = Process()
-            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            ditto.arguments = ["-x", "-k", file.path, unpacked.path]
-            ditto.standardOutput = FileHandle.nullDevice
-            ditto.standardError = FileHandle.nullDevice
-            try ditto.run()
-            ditto.waitUntilExit()
-            guard ditto.terminationStatus == 0 else { throw Failure.damaged }
+            guard ProcessRunner.runSilent("/usr/bin/ditto", ["-x", "-k", file.path, unpacked.path]) == 0 else {
+                throw Failure.damaged
+            }
             try? fm.removeItem(at: file)
 
             let apps = ((try? fm.contentsOfDirectory(atPath: unpacked.path)) ?? []).filter { !$0.hasPrefix(".") }
@@ -348,9 +269,6 @@ enum AppUpdate {
         }
     }
 
-    /// Puts the checked app where this one is. The running one is moved aside
-    /// first and moved back if the new one cannot take its place, so the path
-    /// never holds half of either.
     static func install(_ ready: Ready, over app: URL = Bundle.main.bundleURL) throws {
         let fm = FileManager.default
         let aside = ready.staging.appendingPathComponent("replaced.app")
@@ -370,18 +288,12 @@ enum AppUpdate {
         try? fm.removeItem(at: ready.staging)
     }
 
-    /// Ends this process and opens the app that is at `app` now. The agent, which
-    /// is the old app's process too, is started again from the new one first; the
-    /// window opens once this process is gone, so the two never run together.
     @MainActor
     static func relaunch(_ app: URL = Bundle.main.bundleURL) {
         AppLifetime.relaunching = true
         if LaunchAgent.enabled {
             try? LaunchAgent.enable(executable: app.appendingPathComponent("Contents/MacOS/MacGameFix").path)
         }
-        // What the tests set for this process (MACGAMEFIX_HOME and the like) goes to the
-        // one opened, which macOS would otherwise start without it: a window opened on a
-        // throwaway home must not come back on the real one.
         let kept = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("MACGAMEFIX_") }
             .flatMap { ["--env", "\($0.key)=\($0.value)"] }
         let waiter = Process()

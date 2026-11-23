@@ -2,71 +2,9 @@
 // the report a user attaches to an issue about a game that does not work; and a
 // fix's report, which Games saves for a fix that works or a game that works
 // without it. Nothing here writes into a game, its prefix or its bottle.
-import Foundation
 import CryptoKit
-
-// MARK: - The games on this Mac
-
-/// A discovered game with an optional exact shortcut target and originating prefix.
-struct ProbeGame: Identifiable, Hashable, Sendable {
-    let appid: String
-    let name: String
-    let folder: URL
-    /// The prefixes and bottles it can run in, in words.
-    var places: [String] = []
-    var executable: URL? = nil
-    var iconURL: URL? = nil
-    var prefixes: [Prefix] = []
-    var profile: InstalledGame { InstalledGame(appid: appid, name: name, executable: executable, iconURL: iconURL) }
-    var isSteam: Bool { !appid.isEmpty && !LocalGames.isLocalID(appid) }
-    /// The same app can sit in two libraries, a Steam Play one and a bottle's.
-    var id: String { appid + "|" + folder.path }
-}
-
-enum ProbeGames {
-    /// Report consumes the same installed library as Games and Game Feel.
-    static func all(extra: [URL] = LocalGames.folders) -> [ProbeGame] {
-        let snapshot = GameLibrary.scan(catalog: Catalog.games(in: Catalog.active().dir), extra: extra)
-        return from(snapshot.entries)
-    }
-
-    static func from(_ entries: [LibraryEntry]) -> [ProbeGame] {
-        entries.map { entry in
-            var prefixes = Libraries.prefixes(for: entry.folder)
-            if let bottle = entry.profile.bottle,
-               !prefixes.contains(where: { $0.path.resolvingSymlinksInPath().path == bottle.resolvingSymlinksInPath().path }) {
-                prefixes.append(Prefix(kind: .bottle, path: bottle))
-            }
-            return ProbeGame(appid: entry.profile.appid, name: entry.profile.name, folder: entry.folder,
-                             places: prefixes.map(\.label), executable: entry.profile.executable,
-                             iconURL: entry.profile.iconURL,
-                             prefixes: entry.profile.bottle.map { [Prefix(kind: .bottle, path: $0)] } ?? [])
-        }
-    }
-
-    /// Every app in the Steam libraries whose folder is on disk, by name.
-    static func steam(extra: [URL] = []) -> [ProbeGame] {
-        let fm = FileManager.default
-        var found: [ProbeGame] = []
-        var seen = Set<String>()
-        for common in Libraries.all(extra: extra) {
-            let steamapps = common.deletingLastPathComponent()
-            for file in (try? fm.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? []
-            where file.lastPathComponent.hasPrefix("appmanifest_") && file.pathExtension == "acf" {
-                guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
-                let fields = SteamGames.manifest(text)
-                guard let appid = fields["appid"], let name = fields["name"], let dir = fields["installdir"], !dir.isEmpty,
-                      !SteamGames.notGames.contains(appid) else { continue }
-                let folder = common.appendingPathComponent(dir)
-                guard fm.fileExists(atPath: folder.path), seen.insert(appid + "|" + folder.path).inserted else { continue }
-                var places: [String] = []
-                for label in Libraries.prefixes(for: folder).map(\.label) where !places.contains(label) { places.append(label) }
-                found.append(ProbeGame(appid: appid, name: name, folder: folder, places: places))
-            }
-        }
-        return found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-}
+import Foundation
+import IOKit
 
 // MARK: - A Windows executable's imports
 
@@ -493,21 +431,10 @@ enum Probe {
                        engines: [(name: String, build: String, state: String)], padLines: [String],
                        title: String = "game report", given: [Prefix] = [], section: String = "",
                        now: Date = Date()) -> String {
-        func shell(_ args: [String]) -> String {
-            let p = Process(), pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: args[0])
-            p.arguments = Array(args.dropFirst())
-            p.standardOutput = pipe
-            p.standardError = FileHandle.nullDevice
-            guard (try? p.run()) != nil else { return "" }
-            p.waitUntilExit()
-            return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         var out = "# MacGameFix \(title): \(game.name)\n\n"
         out += "- Made: \(ISO8601DateFormatter().string(from: now))\n"
         out += "- MacGameFix \(Catalog.appVersion); macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
-            + "\(shell(["/usr/sbin/sysctl", "-n", "hw.model"]))\n"
+            + "\(ProcessRunner.sysctlString("hw.model"))\n"
         // A folder the user added holds no appmanifest, and so no app id.
         out += "- Game: \(game.name)" + (game.appid.isEmpty ? "" : ", " + LocalGames.identityLabel(game.appid)) + "\n"
         if let symptom { out += "- What goes wrong: \(symptom)\n" }
@@ -919,11 +846,7 @@ enum FixReport {
     }
 
     static func sysctl(_ name: String) -> String {
-        var size = 0
-        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "" }
-        var value = [CChar](repeating: 0, count: size)
-        guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return "" }
-        return String(cString: value)
+        ProcessRunner.sysctlString(name)
     }
 
     /// macOS's version, as the forms ask for it: "27.0".
@@ -1122,5 +1045,89 @@ enum FixReport {
         let report = f.kind == .works ? "its fix works, played with the fix installed"
                                       : "it works without its fix, played with the fix removed"
         return "- Report: \(report)\n\n" + blocks.joined(separator: "\n\n") + "\n"
+    }
+}
+
+// MARK: - A new issue, filled in
+
+enum Issue {
+    /// A new issue on GitHub with one of the repository's forms, the given fields
+    /// filled in by their ids.
+    static func new(template: String, _ fields: KeyValuePairs<String, String>) -> URL? {
+        new(template: template, fields: fields.map { ($0.key, $0.value) })
+    }
+
+    /// The same, from fields gathered as they are known, so one left unset is not sent.
+    static func new(template: String, fields: [(String, String)]) -> URL? {
+        var issue = URLComponents(string: "https://github.com/MathiasKowoll/MacGameFix/issues/new")!
+        issue.queryItems = [URLQueryItem(name: "template", value: template)]
+            + fields.map { URLQueryItem(name: $0.0, value: $0.1) }
+        // URLComponents leaves a plus as it is, and GitHub reads it as a space ("1.5+2.5").
+        issue.percentEncodedQuery = issue.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return issue.url
+    }
+}
+
+// MARK: - A report the user sends
+
+enum Report {
+    static let newIssue = "https://github.com/MathiasKowoll/MacGameFix/issues/new"
+    /// The most text, in UTF-8 bytes, a filled-in issue's address carries in one field.
+    static let longest = 5000
+
+    private static let cachedSerialNumber: String? = {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, "IOPlatformSerialNumber" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String
+    }()
+
+    /// GitHub's new-issue page for a fix that failed, filled in. Nothing is sent
+    /// until the user, signed in to GitHub, reads it and presses Submit.
+    static func url(game: String, problem: String, output: [String], catalog: Int) -> URL {
+        let mac = ProcessInfo.processInfo.operatingSystemVersion
+        var tail = output.suffix(60).map(scrub)
+        var body = ""
+        func compose() {
+            body = """
+            **Game:** \(game)
+            **What happened:** \(problem)
+            **MacGameFix:** \(Catalog.appVersion), catalog \(catalog)
+            **macOS:** \(mac.majorVersion).\(mac.minorVersion).\(mac.patchVersion)
+
+            **Installer output:**
+            ```
+            \(tail.joined(separator: "\n"))
+            ```
+
+            _Please say which runner you use (CrossOver, CrossOver Preview, NotProton), or that it is a macOS game, and what the game shows._
+            """
+        }
+        compose()
+        // GitHub reads a long address badly: keep the newest lines that fit.
+        while body.utf8.count > longest && !tail.isEmpty {
+            tail.removeFirst()
+            compose()
+        }
+        var c = URLComponents(string: newIssue)!
+        c.queryItems = [URLQueryItem(name: "title", value: "\(game): \(problem)"), URLQueryItem(name: "body", value: body)]
+        return c.url!
+    }
+
+    /// The installer's output without the user in it: the home folder, the
+    /// account and full names, and this Mac's serial number.
+    static func scrub(_ line: String) -> String {
+        var s = line.replacingOccurrences(of: Paths.home.path, with: "~")
+        s = s.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
+        for name in [NSUserName(), NSFullUserName()] where name.count >= 3 {
+            s = s.replacingOccurrences(of: name, with: "<user>")
+        }
+        if let serial = serialNumber(), !serial.isEmpty { s = s.replacingOccurrences(of: serial, with: "<serial>") }
+        return s
+    }
+
+    static func serialNumber() -> String? {
+        cachedSerialNumber
     }
 }
