@@ -495,9 +495,21 @@ import Foundation
         let concRel = modRoot.appendingPathComponent("conc-rel")
         try fm.createDirectory(at: concSrc, withIntermediateDirectories: true)
         try Data("{\"games\":[],\"testing\":[]}\n".utf8).write(to: concSrc.appendingPathComponent("games.json"))
-        try Data("#!/bin/bash\necho installed\n".utf8).write(to: concSrc.appendingPathComponent("install-conc.sh"))
+        let script = """
+        #!/bin/bash
+        set -eu
+        directory="$(dirname -- "$0")"
+        [ "$directory" = "$MGVF_SCRIPT_DIR" ]
+        [ ! -e "$directory/games.json" ]
+        [ "$(cat "$directory/game asset.txt")" = "verified sibling" ]
+        [ "$1" = "argument with spaces" ]
+        echo "used verified sibling"
+        exit 7
+        """
+        try Data(script.utf8).write(to: concSrc.appendingPathComponent("install-conc.sh"))
+        try Data("verified sibling".utf8).write(to: concSrc.appendingPathComponent("game asset.txt"))
         try Updater.makeRelease(.fixes, from: concSrc, to: concRel, keyFile: keyFile, version: 4000000123,
-                                minimumApp: "0", names: ["games.json", "install-conc.sh"])
+                                minimumApp: "0", names: ["games.json", "install-conc.sh", "game asset.txt"])
         let currentFixLink = Paths.catalogs.appendingPathComponent("current")
         let targetFixDir = Paths.catalogs.appendingPathComponent("4000000123")
         final class MonitorFlag: @unchecked Sendable {
@@ -535,7 +547,16 @@ import Foundation
         precondition(!flag.dangling, "catalog current symlink must never dangle during concurrent updates")
         precondition(Updater.verifyInstalled(dir: targetFixDir, kind: .fixes),
                      "target catalog version directory must remain intact and verified")
-        let asset = targetFixDir.appendingPathComponent("install-conc.sh")
+        let temp = GameMode.temporary
+        let before = try Set(fm.contentsOfDirectory(atPath: temp.path))
+        let lines = Collected()
+        let code = await Updater.runVerifiedScript(named: "install-conc.sh", in: targetFixDir, kind: .fixes,
+                                                   assetFilter: { $0 == "game asset.txt" },
+                                                   arguments: ["argument with spaces"], environment: [:]) { lines.add($0) }
+        precondition(code == 7, "verified installer must receive its sibling and argument, then return its own exit status")
+        let after = try Set(fm.contentsOfDirectory(atPath: temp.path))
+        precondition(before == after, "installer failure must clean up verified staging")
+        let asset = targetFixDir.appendingPathComponent("game asset.txt")
         let original = try Data(contentsOf: asset)
         try Data("tampered".utf8).write(to: asset)
         precondition(!Updater.verifyInstalled(dir: targetFixDir, kind: .fixes),
