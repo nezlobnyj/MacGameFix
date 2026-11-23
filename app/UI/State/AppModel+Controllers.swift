@@ -131,9 +131,10 @@ extension Model {
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         do { try text.write(to: url, atomically: true, encoding: .utf8) } catch {
-            note("The report could not be saved: \(error.localizedDescription)")
+            logEvent("The report could not be saved: \(error.localizedDescription)")
             return false
         }
+        logEvent("Saved \(kind) for \(name).")
         NSWorkspace.shared.activateFileViewerSelecting([url])
         return true
     }

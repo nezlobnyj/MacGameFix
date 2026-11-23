@@ -23,9 +23,12 @@ extension Model {
             if on {
                 _ = await GameMode.keepAsync()
                 self.gameModeLine = GameMode.coverage()
+                let suffix = self.gameModeLine.isEmpty ? "" : " (\(self.gameModeLine))"
+                self.logEvent("Game Mode integration enabled\(suffix).")
             } else {
                 await GameMode.removeAsync()
                 self.gameModeLine = ""
+                self.logEvent("Game Mode integration disabled.")
             }
             AWDL.refresh()
         }
@@ -34,6 +37,7 @@ extension Model {
     func setAWDL(_ on: Bool) {
         mutateSettings({ $0.suppressAWDL = on }) {
             AWDL.refresh()
+            self.logEvent("AWDL suppression \(on ? "enabled" : "disabled").")
             if on && !AWDL.helperInstalled { self.repairAWDL() }
         }
     }
@@ -41,19 +45,32 @@ extension Model {
     func repairAWDL() {
         guard !busy else { return }
         busy = true
+        logEvent("AWDL helper: installing/repairing…")
         Task {
             let error = await Task.detached { AWDL.repair() }.value
             awdlError = error == "Cancelled." ? "" : (error ?? "")
+            if let error {
+                logEvent(error == "Cancelled." ? "AWDL helper: cancelled." : "AWDL helper failed: \(error)")
+            } else {
+                logEvent("AWDL helper: ready.")
+            }
             AWDL.refresh()
             busy = false
         }
     }
 
     func setFans(_ on: Bool) {
+        guard !busy else { return }
         busy = true
+        logEvent("Fans: \(on ? "installing" : "removing") helper…")
         Task {
             let error = await Task.detached { Fans.change(install: on) }.value
             fansError = error == "Cancelled." ? "" : (error ?? "")
+            if let error {
+                logEvent(error == "Cancelled." ? "Fans: \(on ? "install" : "remove") cancelled." : "Fans \(on ? "install" : "remove") failed: \(error)")
+            } else {
+                logEvent("Fans: helper \(on ? "installed" : "removed").")
+            }
             refreshFans()
             busy = false
         }
@@ -70,6 +87,12 @@ extension Model {
                 if on { ShaderCache.keepAll() }
                 return ShaderCache.coverage()
             }.value
+            if on {
+                let suffix = self.shaderLine.isEmpty ? "" : " (\(self.shaderLine))"
+                self.logEvent("Shader cache preservation enabled\(suffix).")
+            } else {
+                self.logEvent("Shader cache preservation disabled.")
+            }
         }
     }
 
@@ -223,6 +246,7 @@ extension Model {
             engineRows = rows
             busy = false
             status = found.isEmpty ? "No CrossOver or NotProton runner found." : "\(found.count) CrossOver install(s) found."
+            logEvent("Engine scan: \(found.count) CrossOver/NotProton target(s) found.")
             if settings.gameMode {
                 _ = await GameMode.keepAsync()
                 gameModeLine = GameMode.coverage()

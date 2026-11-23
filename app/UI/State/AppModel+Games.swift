@@ -110,6 +110,7 @@ extension Model {
             }
             busy = false
             status = "\(libraryEntries.count) game(s), \(hits.count) with available patches."
+            logEvent("Scanned \(libraries.count) folder(s): \(libraryEntries.count) game(s), \(hits.count) with available patches.")
             if engineRows.isEmpty { scanEngine() }
             let profiles = await Task.detached { GameLibrary.profiles(snapshot.entries) }.value
             await updatePadGames(profiles, bottles: snapshot.bottles)
@@ -303,7 +304,11 @@ extension Model {
             env["CX_BOTTLE_PATH"] = origin.deletingLastPathComponent().path
             process.environment = env
             try process.run()
-        } catch { status = "Could not launch \(entry.profile.name): \(error.localizedDescription)" }
+            logEvent("Launched \(entry.profile.name) with \(targets[selected].name) in \(origin.lastPathComponent).")
+        } catch {
+            status = "Could not launch \(entry.profile.name): \(error.localizedDescription)"
+            logEvent("Could not launch \(entry.profile.name): \(error.localizedDescription)")
+        }
     }
 
     /// Launch the original shortcut in its own bottle, as CrossOver does.
@@ -316,8 +321,10 @@ extension Model {
             if settings.gameMode { GameMode.keep() }
             try LocalGameLaunch.start(game: game)
             status = "Started \(game.name) in \(game.bottle?.lastPathComponent ?? "its original bottle")."
+            logEvent("Started \(game.name) in \(game.bottle?.lastPathComponent ?? "its original bottle").")
         } catch {
             status = error.localizedDescription
+            logEvent("Could not launch \(game.name): \(error.localizedDescription)")
             let failure = NSAlert()
             failure.messageText = "Could not launch \(game.name)"
             failure.informativeText = error.localizedDescription

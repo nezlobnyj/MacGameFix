@@ -138,14 +138,32 @@ struct SettingsView: View {
             }
 
             Section {
-                DisclosureGroup("Log") {
+                DisclosureGroup("Log (\(model.log.count))") {
                     ScrollView {
-                        Text(model.log.joined(separator: "\n"))
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                        if model.log.isEmpty {
+                            Text("No log entries yet.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(model.log.joined(separator: "\n"))
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
                     }
                     .frame(height: 160)
+                    HStack {
+                        Spacer()
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(model.log.joined(separator: "\n"), forType: .string)
+                        }
+                        .disabled(model.log.isEmpty)
+                        Button("Clear") { model.log.removeAll() }
+                            .disabled(model.log.isEmpty)
+                    }
+                    .controlSize(.small)
                 }
             }
         }

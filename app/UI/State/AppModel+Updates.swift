@@ -43,9 +43,15 @@ extension Model {
 
     func setAgent(_ on: Bool) {
         if on, let me = Bundle.main.executablePath {
-            do { try LaunchAgent.enable(executable: me) } catch { note("Could not start the agent: \(error.localizedDescription)") }
+            do {
+                try LaunchAgent.enable(executable: me)
+                logEvent("Menu bar agent enabled.")
+            } catch {
+                logEvent("Could not start the agent: \(error.localizedDescription)")
+            }
         } else {
             LaunchAgent.disable()
+            logEvent("Menu bar agent disabled.")
         }
         agentOn = LaunchAgent.enabled
     }
@@ -130,6 +136,7 @@ extension Model {
         guard !busy else { return }
         busy = true
         status = "Looking for updates…"
+        logEvent("Checking for updates…")
         Task {
             var taken: [String] = [], failed: [String] = []
             for kind in CatalogKind.allCases {
@@ -156,6 +163,7 @@ extension Model {
             }
             updateLine = (taken + failed).isEmpty ? "Everything is up to date." : (taken + failed).joined(separator: " ")
             status = updateLine
+            logEvent("Updates: \(updateLine)")
             scan()
             scanEngine()
         }
@@ -195,6 +203,7 @@ extension Model {
         } catch {
             if force { appError = "MacGameFix could not ask for a newer version: \(error.localizedDescription)." }
             else { NSLog("MacGameFix update check failed: %@", error.localizedDescription) }
+            logEvent("App update check failed: \(error.localizedDescription)")
         }
         appLooking = false
     }
@@ -208,6 +217,7 @@ extension Model {
                 appReady = try await AppUpdate.prepare(offer)
             } catch {
                 appError = appProblem(error, offer.version)
+                logEvent(appError)
             }
             appWorking = false
         }
@@ -220,6 +230,7 @@ extension Model {
         } catch {
             appReady = nil
             appError = appProblem(error, ready.version)
+            logEvent(appError)
             return
         }
         AppUpdate.relaunch()

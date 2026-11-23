@@ -110,7 +110,9 @@ final class Model: ObservableObject {
                 self.settings = try await AutoSettings.updateAsync(change)
                 await apply?()
             } catch {
-                self.settingsError = "Settings could not be saved: \(error.localizedDescription)"
+                let message = "Settings could not be saved: \(error.localizedDescription)"
+                self.settingsError = message
+                self.logEvent(message)
                 self.objectWillChange.send()
             }
         }
@@ -122,7 +124,11 @@ final class Model: ObservableObject {
         guard startServices else { return }
         Task {
             do { settings = try await AutoSettings.loadAsync() }
-            catch { settingsError = "Settings could not be read: \(error.localizedDescription)" }
+            catch {
+                let message = "Settings could not be read: \(error.localizedDescription)"
+                settingsError = message
+                logEvent(message)
+            }
             startWindowServices()
             settingsReady = true
             scan()
@@ -164,6 +170,7 @@ final class Model: ObservableObject {
         engineBuilds = Engine.builds(in: modules.dir)
         modulesVersion = modules.manifest?.version ?? 0
         catalogVersion = manifest?.version ?? 0
+        logEvent("Loaded catalog v\(catalogVersion) (\(games.count) fixes), Wine modules v\(modulesVersion).")
     }
 
     var extraFolders: [URL] {
@@ -178,5 +185,22 @@ final class Model: ObservableObject {
         return hits.filter { $0.state == .outdated && $0.blocker == nil && listed.contains($0.game.name) }
     }
 
-    func note(_ s: String) { log.append(s) }
+    private static let logTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    func note(_ s: String) {
+        log.append(s)
+        if log.count > 2000 {
+            log.removeFirst(log.count - 2000)
+        }
+    }
+
+    func logEvent(_ s: String) {
+        let ts = Self.logTimestampFormatter.string(from: Date())
+        note("[\(ts)] \(s)")
+    }
 }
