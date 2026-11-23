@@ -1094,28 +1094,13 @@ enum Updater {
             onLine("refused: could not verify \(scriptName) in \(kind.noun) catalog")
             return 1
         }
-        let fm = FileManager.default
-        let stageDir = GameMode.temporary.appendingPathComponent("mgf-run-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try fm.createDirectory(at: stageDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch {
-            onLine("refused: could not prepare staging folder: \(error.localizedDescription)")
+        guard let stageDir = stageVerifiedAssets(verified.files, excluding: scriptName, onError: onLine) else {
             return 1
         }
-        defer { try? fm.removeItem(at: stageDir) }
-        guard chmod(stageDir.path, 0o700) == 0 else {
-            onLine("refused: could not lock staging folder permissions")
-            return 1
-        }
+        defer { try? FileManager.default.removeItem(at: stageDir) }
 
-        for (name, data) in verified.files where name != scriptName {
-            let mode: mode_t = (name.hasSuffix(".sh") || !name.contains(".")) ? 0o700 : 0o644
-            guard writeVerifiedFile(data, to: stageDir.appendingPathComponent(name), mode: mode) else {
-                onLine("refused: could not stage verified asset \(name)")
-                return 1
-            }
-        }
-
+        // Signed legacy installers use dirname "$0" to find their sibling assets.
+        // Keep passing the verified script bytes directly to Bash.
         let shim = Data("""
         dirname() {
           if [ "${1:-}" = "$0" ] || { [ "${1:-}" = "--" ] && [ "${2:-}" = "$0" ]; }; then
@@ -1140,21 +1125,24 @@ enum Updater {
     static func stageVerifiedCatalog(dir: URL, kind: CatalogKind,
                                      assetFilter: ((String) -> Bool)? = nil) -> URL? {
         guard let verified = loadVerifiedCatalog(dir: dir, kind: kind, assetFilter: assetFilter) else { return nil }
-        let fm = FileManager.default
-        let stageDir = GameMode.temporary.appendingPathComponent("mgf-stage-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try fm.createDirectory(at: stageDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch {
+        return stageVerifiedAssets(verified.files)
+    }
+
+    private static func stageVerifiedAssets(_ files: [String: Data], excluding scriptName: String? = nil,
+                                            onError: (String) -> Void = { _ in }) -> URL? {
+        let template = GameMode.temporary.appendingPathComponent("mgf-stage-XXXXXX").path
+        var path = template.utf8CString
+        let created = path.withUnsafeMutableBufferPointer { mkdtemp($0.baseAddress!) != nil }
+        guard created else {
+            onError("refused: could not prepare private staging folder")
             return nil
         }
-        guard chmod(stageDir.path, 0o700) == 0 else {
-            try? fm.removeItem(at: stageDir)
-            return nil
-        }
-        for (name, data) in verified.files {
+        let stageDir = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        for (name, data) in files where name != scriptName {
             let mode: mode_t = (name.hasSuffix(".sh") || !name.contains(".")) ? 0o700 : 0o644
             guard writeVerifiedFile(data, to: stageDir.appendingPathComponent(name), mode: mode) else {
-                try? fm.removeItem(at: stageDir)
+                try? FileManager.default.removeItem(at: stageDir)
+                onError("refused: could not stage verified asset \(name)")
                 return nil
             }
         }
