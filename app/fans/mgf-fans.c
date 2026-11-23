@@ -201,9 +201,17 @@ static int set_auto(void) {
   if (!n && access(MARK, F_OK) == 0) ok = 0;
   for (int i = 0; i < n; i++) {
     char md[8]; snprintf(md, 8, "F%dMd", i);
-    if (smc_write(md, &zero, 1)) { say("fan %d: could not go back to automatic", i); ok = 0; }
+    int mode = bytekey(md);
+    if (mode >= 0 && mode != 1) continue;
+    if (smc_write(md, &zero, 1)) {
+      mode = bytekey(md);
+      if (mode < 0 || mode == 1) {
+        say("fan %d: could not go back to automatic", i);
+        ok = 0;
+      }
+    }
   }
-  if (bytekey("Ftst") > 0 && smc_write("Ftst", &zero, 1)) ok = 0;
+  if (bytekey("Ftst") > 0 && smc_write("Ftst", &zero, 1) && bytekey("Ftst") > 0) ok = 0;
   memset(&ramp, 0, sizeof ramp);
   // Keep the recovery marker after any failed restoration, for retries/restart.
   if (ok) unlink(MARK);
@@ -552,7 +560,7 @@ static void stop(int sig) { (void)sig; quit = 1; }
 // What the app compares to tell an installed helper from the one it carries. Two builds of the
 // same source are signed at different times and differ byte for byte, so the bytes cannot say;
 // raise this when the helper's code changes.
-#define VERSION 2
+#define VERSION 3
 #define LABEL "io.github.macgamefix.fans"
 static const char *PLIST =
   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

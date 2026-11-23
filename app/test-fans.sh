@@ -6,6 +6,64 @@ TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
 
 clang -Wall -Wextra -I "$HERE/fans" -x c - -framework IOKit -o "$TEST_DIR/check" <<'C'
+#include <IOKit/IOKitLib.h>
+#include <stdint.h>
+#include <string.h>
+
+static unsigned char mock_fnum = 2;
+static unsigned char mock_f0md = 3;
+static unsigned char mock_f1md = 3;
+static unsigned char mock_ftst = 0;
+
+static uint32_t mock_k4(const char *s) {
+  return ((uint32_t)(unsigned char)s[0] << 24) | ((uint32_t)(unsigned char)s[1] << 16)
+    | ((uint32_t)(unsigned char)s[2] << 8) | (unsigned char)s[3];
+}
+
+static kern_return_t mock_smc_call(mach_port_t conn, uint32_t selector,
+                                   const void *in_ptr, size_t in_size,
+                                   void *out_ptr, size_t *out_size) {
+  (void)conn; (void)selector; (void)in_size; (void)out_size;
+  struct {
+    uint32_t key;
+    struct { char major, minor, build, reserved[1]; uint16_t release; } vers;
+    struct { uint16_t version, length; uint32_t cpuPLimit, gpuPLimit, memPLimit; } plimit;
+    struct { uint32_t dataSize, dataType; char dataAttributes; } keyInfo;
+    char result, status, data8;
+    uint32_t data32;
+    char bytes[32];
+  } in, *out = out_ptr;
+  memcpy(&in, in_ptr, sizeof in);
+  memset(out, 0, sizeof *out);
+
+  unsigned char *slot = NULL;
+  if (in.key == mock_k4("FNum")) slot = &mock_fnum;
+  else if (in.key == mock_k4("F0Md")) slot = &mock_f0md;
+  else if (in.key == mock_k4("F1Md")) slot = &mock_f1md;
+  else if (in.key == mock_k4("Ftst")) slot = &mock_ftst;
+  if (!slot) { out->result = 1; return 0; }
+
+  if (in.data8 == 9) {
+    out->keyInfo.dataSize = 1;
+    return 0;
+  }
+  if (in.data8 == 5) {
+    out->bytes[0] = (char)*slot;
+    return 0;
+  }
+  if (in.data8 == 6) {
+    if ((in.key == mock_k4("F0Md") || in.key == mock_k4("F1Md")) && mock_ftst == 0) {
+      out->result = 1;
+      return 0;
+    }
+    *slot = (unsigned char)in.bytes[0];
+    return 0;
+  }
+  out->result = 1;
+  return 0;
+}
+
+#define IOConnectCallStructMethod mock_smc_call
 #define main fan_helper_main
 #include "mgf-fans.c"
 #undef main
@@ -26,6 +84,19 @@ int main(void) {
     _exit(0);
   }
   assert(child_exit_status(pid) == -1);
+
+  // Idle Apple Silicon state: F0Md/F1Md == 3, Ftst == 0 (writes to F<i>Md would be rejected).
+  mock_f0md = 3; mock_f1md = 3; mock_ftst = 0;
+  assert(set_auto() == 1);
+
+  // Forced state: F0Md/F1Md == 1, Ftst == 1 -> restores 0 and clears Ftst.
+  mock_f0md = 1; mock_f1md = 1; mock_ftst = 1;
+  assert(set_auto() == 1);
+  assert(mock_f0md == 0 && mock_f1md == 0 && mock_ftst == 0);
+
+  // Stuck forced state with Ftst == 0: write is refused and mode stays 1.
+  mock_f0md = 1; mock_f1md = 3; mock_ftst = 0;
+  assert(set_auto() == 0);
   return 0;
 }
 C
