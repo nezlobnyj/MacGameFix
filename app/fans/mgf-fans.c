@@ -566,6 +566,14 @@ static const char *PLIST =
   "  <key>StandardErrorPath</key><string>/var/log/" LABEL ".log</string>\n"
   "</dict></plist>\n";
 
+static int child_exit_status(pid_t pid) {
+  int status = 0;
+  if (pid < 0) return -1;
+  pid_t waited;
+  do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+  return waited < 0 || !WIFEXITED(status) ? -1 : WEXITSTATUS(status);
+}
+
 static int launchctl(const char *verb, const char *what) {
   pid_t pid = fork();
   if (!pid) {
@@ -574,11 +582,7 @@ static int launchctl(const char *verb, const char *what) {
     execl("/bin/launchctl", "launchctl", verb, "system", what, (char *)NULL);
     _exit(127);
   }
-  int status = 0;
-  if (pid < 0) return -1;
-  pid_t waited;
-  do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
-  return waited < 0 || !WIFEXITED(status) ? -1 : WEXITSTATUS(status);
+  return child_exit_status(pid);
 }
 
 static int ensure_dir(const char *path) {
