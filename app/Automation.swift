@@ -1036,7 +1036,8 @@ enum Updater {
     /// Loads and cryptographically verifies a catalog directory (`O_NOFOLLOW` + Ed25519 + SHA-256)
     /// into memory immediately before reading/executing its contents. Fails closed on any error.
     static func loadVerifiedCatalog(dir: URL, kind: CatalogKind,
-                                    assetFilter: ((String) -> Bool)? = nil)
+                                    assetFilter: ((String) -> Bool)? = nil,
+                                    retainAssets: Bool = true)
         -> (manifest: CatalogManifest, files: [String: Data])? {
         let fm = FileManager.default
         let resolvedDir: URL
@@ -1097,14 +1098,14 @@ enum Updater {
             guard !name.contains("/"), !name.hasPrefix("."), name != manifestFile, name != sigFile else { return nil }
             guard let data = readRegularFileNoFollow(resolvedDir.appendingPathComponent(name)),
                   hex(SHA256.hash(data: data)) == sum else { return nil }
-            loaded[name] = data
+            if retainAssets { loaded[name] = data }
         }
         return (manifest, loaded)
     }
 
     /// Re-verifies an on-disk catalog before trusting any manifests or assets in it.
     static func verifyInstalled(dir: URL, kind: CatalogKind, manifest: CatalogManifest? = nil) -> Bool {
-        guard let verified = loadVerifiedCatalog(dir: dir, kind: kind) else { return false }
+        guard let verified = loadVerifiedCatalog(dir: dir, kind: kind, retainAssets: false) else { return false }
         if let manifest { return verified.manifest == manifest }
         return true
     }
@@ -1274,7 +1275,7 @@ enum Updater {
         try await FileLock.withExclusiveLockAsync(for: catalogLock, lockURL: catalogLock) {
             let fm = FileManager.default
             let target = store.appendingPathComponent(String(manifest.version))
-            if loadVerifiedCatalog(dir: target, kind: kind) == nil {
+            if loadVerifiedCatalog(dir: target, kind: kind, retainAssets: false) == nil {
                 if fm.fileExists(atPath: target.path) {
                     let stale = staging.appendingPathComponent("stale-\(UUID().uuidString)")
                     try fm.moveItem(at: target, to: stale)
