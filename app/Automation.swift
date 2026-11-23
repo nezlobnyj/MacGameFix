@@ -1132,12 +1132,15 @@ enum Updater {
                                             onError: (String) -> Void = { _ in }) -> URL? {
         let template = GameMode.temporary.appendingPathComponent("mgf-stage-XXXXXX").path
         var path = template.utf8CString
-        let created = path.withUnsafeMutableBufferPointer { mkdtemp($0.baseAddress!) != nil }
-        guard created else {
+        let directory = path.withUnsafeMutableBufferPointer { buffer -> String? in
+            guard let base = buffer.baseAddress, let created = mkdtemp(base) else { return nil }
+            return String(cString: created)
+        }
+        guard let directory else {
             onError("refused: could not prepare private staging folder")
             return nil
         }
-        let stageDir = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        let stageDir = URL(fileURLWithPath: directory, isDirectory: true)
         for (name, data) in files where name != scriptName {
             let mode: mode_t = (name.hasSuffix(".sh") || !name.contains(".")) ? 0o700 : 0o644
             guard writeVerifiedFile(data, to: stageDir.appendingPathComponent(name), mode: mode) else {
