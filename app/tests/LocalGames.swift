@@ -4,6 +4,16 @@ import Foundation
 
 @main struct LocalGamesTests {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--hold-settings-lock" {
+            try FileLock.withExclusiveLock(for: Paths.settings) {
+                FileHandle.standardOutput.write(Data("ready".utf8))
+                _ = FileHandle.standardInput.readData(ofLength: 1)
+                var other = AutoSettings()
+                other.suppressAWDL = true
+                try FileLock.atomicWrite(JSONEncoder().encode(other), to: Paths.settings)
+            }
+            return
+        }
         let fm = FileManager.default
         let root = Paths.home.appendingPathComponent("fixtures")
         let first = root.appendingPathComponent("First/Game.exe")
@@ -306,9 +316,74 @@ import Foundation
                      "symlinked engine-modules.sh must fail closed via O_NOFOLLOW before spawning /bin/bash")
         print("Signed module verification, O_NOFOLLOW symlink rejection and stdin execution tests passed.")
 
+        try await testSettingsPersistence(runnerPath: modRunner.path)
+
+        // 2. Corrupt pad.json causes PadStore.load() to throw and prevents subsequent update paths from overwriting it.
+        let corruptPad = Data("{ invalid json !!!".utf8)
+        try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+        try corruptPad.write(to: PadStore.file, options: .atomic)
+        var loadThrew = false
+        do {
+            _ = try PadStore.load()
+        } catch {
+            loadThrew = true
+        }
+        precondition(loadThrew, "PadStore.load() must throw on corrupt pad.json instead of returning empty defaults")
+        var updateThrew = false
+        do {
+            _ = try PadStore.update { $0.diagnostics = true }
+        } catch {
+            updateThrew = true
+        }
+        precondition(updateThrew, "PadStore.update must refuse to overwrite corrupt pad.json")
+        var saveThrew = false
+        do {
+            try PadStore().save()
+        } catch {
+            saveThrew = true
+        }
+        precondition(saveThrew, "PadStore.save must refuse to overwrite corrupt pad.json")
+        precondition((try? Data(contentsOf: PadStore.file)) == corruptPad,
+                     "corrupt pad.json must remain untouched after failed load/update/save")
+        try? fm.removeItem(at: PadStore.file)
+
+        try await testConcurrentCatalogUpdates(modRoot: modRoot, keyFile: keyFile, pubKey: pubKey)
+
+        try await testInstallerShutdown(modRoot: modRoot, keyFile: keyFile, pubKey: pubKey, testTarget: testTarget)
+
+        // Moved app bundle resolution test: moving MacGameFix.app while MenuBarAgent holds an open fd
+        // resolves to the new location via F_GETPATH, and falls back if bundleFD is unavailable.
+        let bundleRoot = modRoot.appendingPathComponent("moved-bundle-test")
+        let oldApp = bundleRoot.appendingPathComponent("Build/MacGameFix.app", isDirectory: true)
+        let newApp = bundleRoot.appendingPathComponent("Applications/MacGameFix.app", isDirectory: true)
+        try fm.createDirectory(at: oldApp.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: newApp.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let oldExe = oldApp.appendingPathComponent("Contents/MacOS/MacGameFix")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: oldExe)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: oldExe.path)
+        let bundleFD = open(oldApp.path, O_RDONLY | O_CLOEXEC)
+        precondition(bundleFD >= 0, "must open bundle directory descriptor for move tracking")
+        try fm.moveItem(at: oldApp, to: newApp)
+        let resolvedMoved = await MainActor.run {
+            MenuBarAgent.resolveBundleURL(bundleFD: bundleFD, bundleURL: oldApp, fallbackCandidates: [])
+        }
+        close(bundleFD)
+        precondition(resolvedMoved.resolvingSymlinksInPath().standardizedFileURL
+                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
+                     "MenuBarAgent.resolveBundleURL must follow a moved bundle via F_GETPATH")
+        let resolvedFallback = await MainActor.run {
+            MenuBarAgent.resolveBundleURL(bundleFD: -1, bundleURL: oldApp, fallbackCandidates: [newApp])
+        }
+        precondition(resolvedFallback.resolvingSymlinksInPath().standardizedFileURL
+                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
+                     "MenuBarAgent.resolveBundleURL must fall back to valid candidates when original path is gone")
+        print("Moved app bundle resolution tests passed.")
+        print("Local game discovery, identity, profile configuration, launch environment and Game Mode tests passed.")
+    }
+    private static func testSettingsPersistence(runnerPath: String) async throws {
+        let fm = FileManager.default
         // 1. Interleaved AutoSettings updates retain both user toggle and agent modulesKept/rosettaKept updates.
         try? fm.removeItem(at: Paths.settings)
-        let runnerPath = modRunner.path
         try await AutoSettings.updateAsync {
             $0.gameMode = false
             $0.suppressAWDL = false
@@ -349,35 +424,72 @@ import Foundation
         }
         try fm.removeItem(at: Paths.settings)
 
-        // 2. Corrupt pad.json causes PadStore.load() to throw and prevents subsequent update paths from overwriting it.
-        let corruptPad = Data("{ invalid json !!!".utf8)
-        try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
-        try corruptPad.write(to: PadStore.file, options: .atomic)
-        var loadThrew = false
+        // Force rename to fail after the mutation by making the fixture target a directory.
+        mutationCount = 0
         do {
-            _ = try PadStore.load()
+            _ = try FileLock.updateJSON(Paths.settings, defaultValue: AutoSettings()) { _ in
+                mutationCount += 1
+                precondition(mkdir(Paths.settings.path, 0o700) == 0, "could not prepare failed write fixture")
+            }
+            preconditionFailure("settings write must fail when its target becomes a directory")
         } catch {
-            loadThrew = true
+            precondition(mutationCount == 1, "a failed write must invoke the mutation only once")
         }
-        precondition(loadThrew, "PadStore.load() must throw on corrupt pad.json instead of returning empty defaults")
-        var updateThrew = false
-        do {
-            _ = try PadStore.update { $0.diagnostics = true }
-        } catch {
-            updateThrew = true
-        }
-        precondition(updateThrew, "PadStore.update must refuse to overwrite corrupt pad.json")
-        var saveThrew = false
-        do {
-            try PadStore().save()
-        } catch {
-            saveThrew = true
-        }
-        precondition(saveThrew, "PadStore.save must refuse to overwrite corrupt pad.json")
-        precondition((try? Data(contentsOf: PadStore.file)) == corruptPad,
-                     "corrupt pad.json must remain untouched after failed load/update/save")
-        try? fm.removeItem(at: PadStore.file)
+        try fm.removeItem(at: Paths.settings)
 
+        // Hold the sibling lock in another process, then acknowledge readiness over a pipe.
+        let process = Process()
+        let held = Pipe(), release = Pipe()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        process.arguments = ["--hold-settings-lock"]
+        process.standardOutput = held
+        process.standardInput = release
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let ready = held.fileHandleForReading.readData(ofLength: 5)
+        precondition(String(decoding: ready, as: UTF8.self) == "ready", "settings lock fixture failed to start")
+        let model = await MainActor.run { Model(startServices: false) }
+        let writes = await MainActor.run {
+            let first = model.mutateSettings { $0.gameMode = true }
+            let second = model.mutateSettings { $0.gameMode = false }
+            return (first, second)
+        }
+        await MainActor.run {
+            precondition(!FileManager.default.fileExists(atPath: Paths.settings.path),
+                         "main actor must remain available while a settings write is waiting for the lock")
+        }
+        // The subprocess commits its independent field before releasing the lock.
+        try release.fileHandleForWriting.write(contentsOf: Data([1]))
+        try release.fileHandleForWriting.close()
+        await writes.0.value
+        await writes.1.value
+        let saved = try AutoSettings.read()
+        precondition(!saved.gameMode && saved.suppressAWDL, "ordered UI writes must preserve a concurrent field")
+
+        let lockPath = FileLock.lockFile(for: Paths.settings)
+        try fm.removeItem(at: lockPath)
+        try fm.createSymbolicLink(at: lockPath, withDestinationURL: Paths.settings)
+        await MainActor.run { model.setGameMode(true) }
+        let failed = await MainActor.run { model.mutateSettings { $0.gameMode = true } }
+        await failed.value
+        await MainActor.run {
+            precondition(!model.settings.gameMode && model.settingsError != nil && model.gameModeLine.isEmpty,
+                         "failed lock acquisition must preserve the UI and skip the Game Mode action")
+        }
+        try fm.removeItem(at: lockPath)
+        try fm.removeItem(at: Paths.settings)
+        let corruptState = Data("{invalid state".utf8)
+        try corruptState.write(to: Paths.state)
+        let events = await Agent.pass(notify: false)
+        let remainingState = try Data(contentsOf: Paths.state)
+        precondition(events.count == 1 && events.first?.failed == true && remainingState == corruptState,
+                     "the agent must report unreadable state and leave its bytes intact")
+        try fm.removeItem(at: Paths.state)
+        print("Settings persistence, asynchronous lock contention and failed Game Mode toggle tests passed.")
+    }
+
+    private static func testConcurrentCatalogUpdates(modRoot: URL, keyFile: URL, pubKey: String) async throws {
+        let fm = FileManager.default
         // 3. Two concurrent Updater.update() calls targeting the same catalog version both succeed with no dangling symlink.
         let concSrc = modRoot.appendingPathComponent("conc-src")
         let concRel = modRoot.appendingPathComponent("conc-rel")
@@ -423,8 +535,17 @@ import Foundation
         precondition(!flag.dangling, "catalog current symlink must never dangle during concurrent updates")
         precondition(Updater.verifyInstalled(dir: targetFixDir, kind: .fixes),
                      "target catalog version directory must remain intact and verified")
-        print("Cross-process AutoSettings merge, corrupt pad.json protection, and concurrent Updater.update tests passed.")
+        let asset = targetFixDir.appendingPathComponent("install-conc.sh")
+        let original = try Data(contentsOf: asset)
+        try Data("tampered".utf8).write(to: asset)
+        precondition(!Updater.verifyInstalled(dir: targetFixDir, kind: .fixes),
+                     "verification without retained bytes must still reject a modified asset")
+        try original.write(to: asset)
+        print("Concurrent catalog installation and full asset verification tests passed.")
+    }
 
+    private static func testInstallerShutdown(modRoot: URL, keyFile: URL, pubKey: String, testTarget: EngineTarget) async throws {
+        let fm = FileManager.default
         // Pass 3 tests: non-blocking fail-closed InstallLock, MenuBarAgent graceful shutdown, and relaunch() quit-all suppression.
         // 1. InstallLock.acquire() and runners fail closed when installer.lock is a symlink (O_NOFOLLOW).
         try fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)
@@ -446,12 +567,17 @@ import Foundation
         let slowSrc = modRoot.appendingPathComponent("slow-mod-src")
         let slowOut = modRoot.appendingPathComponent("slow-mod-rel")
         let slowStarted = modRoot.appendingPathComponent("slow-started.sentinel")
+        let slowRelease = modRoot.appendingPathComponent("slow-release.sentinel")
         let slowDone = modRoot.appendingPathComponent("slow-done.sentinel")
         try fm.createDirectory(at: slowSrc, withIntermediateDirectories: true)
         let slowScript = """
         #!/bin/bash
         touch "\(slowStarted.path)"
-        sleep 0.6
+        for ((attempt=0; attempt<200; attempt++)); do
+          if [ -f "\(slowRelease.path)" ]; then break; fi
+          sleep 0.025
+        done
+        [ -f "\(slowRelease.path)" ] || exit 1
         touch "\(slowDone.path)"
         echo "slow_done"
         """
@@ -479,10 +605,7 @@ import Foundation
 
         // 2. MenuBarAgent returns .terminateLater while child /bin/bash installer holds installer.lock,
         // keeps installer.lock held until /bin/bash exits, and replies to terminate only afterward.
-        let (agent, initialReply, stillLockedDuringShutdown, doneDuringShutdown) = await MainActor.run { () -> (MenuBarAgent, NSApplication.TerminateReply, Bool, Bool) in
-            return (MenuBarAgent(), .terminateCancel, false, false)
-        }
-        _ = (initialReply, stillLockedDuringShutdown, doneDuringShutdown)
+        let agent = await MainActor.run { MenuBarAgent() }
         final class TerminateBox: @unchecked Sendable {
             private let l = NSLock()
             private var _replied = false
@@ -513,6 +636,7 @@ import Foundation
         precondition(waitingImmediately && !replyBox.replied && !probeInstallLockFree(),
                      "MenuBarAgent must keep installer.lock held and defer termination reply until installer finishes")
 
+        try Data().write(to: slowRelease)
         var doneTicks = 0
         while !replyBox.replied && doneTicks < 250 {
             try await Task.sleep(nanoseconds: 25_000_000)
@@ -558,34 +682,6 @@ import Foundation
             AppLifetime.quitting = false
         }
         print("Pass 3 InstallLock fail-closed/non-blocking, MenuBarAgent graceful shutdown, and relaunch quit-all tests passed.")
-
-        // Moved app bundle resolution test: moving MacGameFix.app while MenuBarAgent holds an open fd
-        // resolves to the new location via F_GETPATH, and falls back if bundleFD is unavailable.
-        let bundleRoot = modRoot.appendingPathComponent("moved-bundle-test")
-        let oldApp = bundleRoot.appendingPathComponent("Build/MacGameFix.app", isDirectory: true)
-        let newApp = bundleRoot.appendingPathComponent("Applications/MacGameFix.app", isDirectory: true)
-        try fm.createDirectory(at: oldApp.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: newApp.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let oldExe = oldApp.appendingPathComponent("Contents/MacOS/MacGameFix")
-        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: oldExe)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: oldExe.path)
-        let bundleFD = open(oldApp.path, O_RDONLY | O_CLOEXEC)
-        precondition(bundleFD >= 0, "must open bundle directory descriptor for move tracking")
-        try fm.moveItem(at: oldApp, to: newApp)
-        let resolvedMoved = await MainActor.run {
-            MenuBarAgent.resolveBundleURL(bundleFD: bundleFD, bundleURL: oldApp, fallbackCandidates: [])
-        }
-        close(bundleFD)
-        precondition(resolvedMoved.resolvingSymlinksInPath().standardizedFileURL
-                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
-                     "MenuBarAgent.resolveBundleURL must follow a moved bundle via F_GETPATH")
-        let resolvedFallback = await MainActor.run {
-            MenuBarAgent.resolveBundleURL(bundleFD: -1, bundleURL: oldApp, fallbackCandidates: [newApp])
-        }
-        precondition(resolvedFallback.resolvingSymlinksInPath().standardizedFileURL
-                     == newApp.resolvingSymlinksInPath().standardizedFileURL,
-                     "MenuBarAgent.resolveBundleURL must fall back to valid candidates when original path is gone")
-        print("Moved app bundle resolution tests passed.")
-        print("Local game discovery, identity, profile configuration, launch environment and Game Mode tests passed.")
     }
+
 }
