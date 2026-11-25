@@ -50,7 +50,7 @@ struct EngineView: View {
                     Text(model.gameModeLine).font(.caption).foregroundStyle(.secondary)
                 }
                 LabeledContent("Current status") {
-                    Text(model.gameModeStatus.activity)
+                    Text(model.gameModeStatus.activity.rawValue)
                         .help("System-wide Game Mode activity reported by macOS; not the CrossOver setup switch.")
                 }
                 LabeledContent("Enablement policy") {

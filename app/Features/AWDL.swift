@@ -12,8 +12,8 @@ enum AWDL {
     private static let lock = NSLock()
     private static var timer: DispatchSourceTimer?
     private static var line = "Checking helper…"
-    static var status: String { lock.lock(); defer { lock.unlock() }; return line }
-    private static func report(_ text: String) { lock.lock(); line = text; lock.unlock() }
+    static var status: String { lock.withLock { line } }
+    private static func report(_ text: String) { lock.withLock { line = text } }
 
     /// Runs in the existing agent, also in the window when that agent is disabled.
     /// Both use current settings; neither keeps a stale copy of a suppression choice.
@@ -29,18 +29,24 @@ enum AWDL {
     }
     static func refresh() { queue.async { reconcile() } }
 
+    static func suppressionRequest(enabled: Bool, inGameModeOnly: Bool,
+                                   activity: () -> GameMode.Activity) -> (suppress: Bool, reason: String) {
+        guard enabled else { return (false, "Suppression is off; normal macOS AWDL behavior is allowed.") }
+        guard inGameModeOnly else { return (true, "AWDL suppressed system-wide.") }
+        switch activity() {
+        case .on: return (true, "AWDL suppressed while macOS Game Mode is active.")
+        case .off: return (false, "Waiting for Game Mode; normal macOS AWDL behavior is allowed.")
+        case .checking, .unknown, .unavailable:
+            return (false, "Game Mode status unavailable; AWDL suppression released for safety.")
+        }
+    }
+
     private static func reconcile() {
         let settings = AutoSettings.load()
-        var suppress = settings.suppressAWDL
-        var reason = suppress ? "AWDL suppressed system-wide." : "Suppression is off; normal macOS AWDL behavior is allowed."
-        if suppress && settings.gameMode {
-            let game = GameMode.readPolicyStatus()
-            suppress = game.activity == "On"
-            if game.activity == "On" { reason = "AWDL suppressed while macOS Game Mode is active." }
-            else if game.activity == "Off" { reason = "Waiting for Game Mode; normal macOS AWDL behavior is allowed." }
-            else { reason = "Game Mode status unavailable; AWDL suppression released for safety." }
+        let (suppress, reason) = suppressionRequest(enabled: settings.suppressAWDL, inGameModeOnly: settings.gameMode) {
+            GameMode.readPolicyStatus().activity
         }
-        guard let result = exchange(suppress ? 49 : 48) else {
+        guard let result = exchange(suppress: suppress) else {
             report(helperInstalled
                    ? "Helper unavailable or client authorization needs repair. Install or repair the helper."
                    : "Helper not installed. " + (settings.suppressAWDL ? "Suppression is requested but is not active." : "Suppression is OFF."))
@@ -61,7 +67,7 @@ enum AWDL {
 
     /// One byte command, bounded response. The daemon authenticates the kernel's
     /// peer audit token against a root-owned exact designated client requirement.
-    private static func exchange(_ command: UInt8) -> [String: Any]? {
+    private static func exchange(suppress: Bool) -> [String: Any]? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -82,7 +88,7 @@ enum AWDL {
             }
         }
         guard connected == 0 else { return nil }
-        var byte = command
+        var byte: UInt8 = suppress ? 0x31 : 0x30 // ASCII 1 enables suppression; 0 releases it.
         guard send(fd, &byte, 1, 0) == 1 else { return nil }
         var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
         while data.count < 4096 {

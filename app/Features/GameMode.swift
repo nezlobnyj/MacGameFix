@@ -22,8 +22,12 @@ import Foundation
 enum GameMode {
     /// Activity and enablement policy are independent; Automatic is not an
     /// activity state. Unknown/error must never be displayed as Off.
+    enum Activity: String, Sendable {
+        case checking = "Checking…", on = "On", off = "Off", unknown = "Unknown", unavailable = "Unavailable"
+    }
+
     struct PolicyStatus: Sendable {
-        var activity = "Checking…"
+        var activity: Activity = .checking
         var policy = "Checking…"
         var detail: String?
         var checked: Date?
@@ -46,19 +50,23 @@ enum GameMode {
 
     static func readPolicyStatus() -> PolicyStatus {
         guard let tool = policyTool else {
-            return PolicyStatus(activity: "Unavailable", policy: "Unknown",
+            return PolicyStatus(activity: .unavailable, policy: "Unknown",
                                 detail: "gamepolicyctl was not found. Install Xcode or provide the command-line tool.")
         }
         guard let output = policyOutput(tool, arguments: ["game-mode", "status"]) else {
-            return PolicyStatus(activity: "Unavailable", policy: "Unknown",
+            return PolicyStatus(activity: .unavailable, policy: "Unknown",
                                 detail: "macOS did not return Game Mode status. No policy was changed.")
         }
+        return parsePolicyStatus(output)
+    }
+
+    static func parsePolicyStatus(_ output: String, checked: Date = Date()) -> PolicyStatus {
         let plain = output.replacingOccurrences(of: "\u{1b}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
             .lowercased()
-        let activity: String
-        if plain.contains("game mode is on.") { activity = "On" }
-        else if plain.contains("game mode is off.") { activity = "Off" }
-        else { activity = "Unknown" }
+        let activity: Activity
+        if plain.contains("game mode is on.") { activity = .on }
+        else if plain.contains("game mode is off.") { activity = .off }
+        else { activity = .unknown }
         let policy: String
         // "Policy ... disabled" means automatic evaluation is disabled for
         // BOTH overrides. Only the following forced-always line identifies which.
@@ -67,9 +75,9 @@ enum GameMode {
         else if plain.contains("policy is currently automatic") { policy = "Automatic" }
         else { policy = "Unknown" }
         return PolicyStatus(activity: activity, policy: policy,
-                            detail: activity == "Unknown" || policy == "Unknown"
+                            detail: activity == .unknown || policy == "Unknown"
                                 ? "The installed gamepolicyctl returned an unrecognized status. No policy was changed." : nil,
-                            checked: Date())
+                            checked: checked)
     }
 
     struct ExcludedGame: Codable, Identifiable, Hashable, Sendable {
@@ -481,13 +489,13 @@ enum GameMode {
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         let names = currentNames(loaders, shortcuts: shortcuts, exclusions: optedOut)
         var changed: [String] = []
+        let lowerNames = Set(names.map { $0.lowercased() })
         for loader in loaders {
             guard let bundled = makeBundle(for: loader), let dir = winetemp(for: loader.path) else { continue }
             let copy = bundled.copy
             if bundled.changed { register(bundle(for: loader)) }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             // Remove only our links whose game installation/target disappeared.
-            let lowerNames = Set(names.map { $0.lowercased() })
             for link in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
             where !lowerNames.contains(link.lastPathComponent.lowercased()) {
                 if let destination = try? fm.destinationOfSymbolicLink(atPath: link.path),
@@ -526,7 +534,7 @@ enum GameMode {
         guard !order.isEmpty else {
             return "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006, 20261015 or 20261111 (27.0.0.41303)."
         }
-        return "For " + order.map { "\($0) (\(sides[$0]!.joined(separator: " and ")))" }.joined(separator: ", ") + "."
+        return "For " + order.map { "\($0) (\(sides[$0, default: []].joined(separator: " and ")))" }.joined(separator: ", ") + "."
     }
 
     /// Takes every link of ours out of ntdll's folders, and the bundles with them.

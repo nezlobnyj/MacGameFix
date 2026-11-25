@@ -6,7 +6,28 @@
 import Foundation
 
 enum CoreUtilitiesTests {
+    private static func checkGameModeAndAWDL() {
+        let automatic = GameMode.parsePolicyStatus("Game mode is off.\nGame mode enablement policy is currently automatic.")
+        precondition(automatic.activity == .off && automatic.policy == "Automatic")
+        let forced = GameMode.parsePolicyStatus("\u{1b}[32mGame mode is on.\u{1b}[0m\nGame mode is forced always on.")
+        precondition(forced.activity == .on && forced.policy == "Forced On")
+        let policyOnly = GameMode.parsePolicyStatus("Game mode enablement policy is currently automatic.")
+        precondition(policyOnly.activity == .unknown && policyOnly.policy == "Automatic" && policyOnly.detail != nil)
+
+        precondition(AWDL.suppressionRequest(enabled: true, inGameModeOnly: true) { forced.activity }.suppress)
+        for activity in [automatic.activity, policyOnly.activity, .unavailable] {
+            precondition(!AWDL.suppressionRequest(enabled: true, inGameModeOnly: true) { activity }.suppress)
+        }
+        precondition(AWDL.suppressionRequest(enabled: true, inGameModeOnly: false) {
+            preconditionFailure("system-wide suppression must not query Game Mode")
+        }.suppress)
+        precondition(!AWDL.suppressionRequest(enabled: false, inGameModeOnly: true) {
+            preconditionFailure("disabled suppression must not query Game Mode")
+        }.suppress)
+    }
+
     static func run(root: URL) throws {
+        checkGameModeAndAWDL()
         let fm = FileManager.default
         let dir = root.appendingPathComponent("core-utils")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
