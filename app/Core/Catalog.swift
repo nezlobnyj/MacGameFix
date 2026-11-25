@@ -603,6 +603,12 @@ enum Updater {
         return (try JSONDecoder().decode(CatalogManifest.self, from: manifestData), manifestData, signature, zipURL)
     }
 
+    private static func requireSupportedApp(for manifest: CatalogManifest) throws {
+        guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else {
+            throw Failure.app(manifest.minimumApp)
+        }
+    }
+
     /// The version of a newer catalog this app can take and what it says it brings,
     /// its signature checked but nothing downloaded or installed; nil when the fixes
     /// are up to date.
@@ -610,9 +616,7 @@ enum Updater {
                       publicKey key: String = Updater.key) async throws -> (version: Int, notes: String?)? {
         let (manifest, _, _, _) = try await signedManifest(kind, source, key: key)
         guard manifest.version > (Catalog.active(kind).manifest?.version ?? 0) else { return nil }
-        guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else {
-            throw Failure.app(manifest.minimumApp)
-        }
+        try requireSupportedApp(for: manifest)
         return (manifest.version, manifest.notes)
     }
 
@@ -626,9 +630,7 @@ enum Updater {
         let (manifest, manifestData, signatureData, zipURL) = try await signedManifest(kind, source, key: key)
         let active = Catalog.active(kind).manifest?.version ?? 0
         guard manifest.version > active else { return "The \(kind.noun) are up to date (catalog \(active))." }
-        guard !Catalog.versionLess(Catalog.appVersion, manifest.minimumApp) else {
-            throw Failure.app(manifest.minimumApp)
-        }
+        try requireSupportedApp(for: manifest)
         let zip = try await fetch(zipURL)
         guard hex(SHA256.hash(data: zip)) == manifest.zipSHA256 else { throw Failure.hash("catalog.zip") }
 
@@ -795,12 +797,15 @@ enum Fixer {
     /// it will not install here and says why; noCarrier when it found nothing
     /// there for the fix to ride on.
     static func status(_ game: Game, folder: URL, prefixes: [String], catalog: URL) async -> FixState {
-        guard game.needsPrefix, !prefixes.isEmpty else {
-            return await status(game, folder: folder, prefix: nil, catalog: catalog)
-        }
         var states: [FixState] = []
-        for p in prefixes { states.append(await status(game, folder: folder, prefix: p, catalog: catalog)) }
+        for prefix in installerPrefixes(game, prefixes) {
+            states.append(await status(game, folder: folder, prefix: prefix, catalog: catalog))
+        }
         return combined(states)
+    }
+
+    private static func installerPrefixes(_ game: Game, _ prefixes: [String]) -> [String?] {
+        game.needsPrefix && !prefixes.isEmpty ? prefixes.map { $0 } : [nil]
     }
 
     /// One word for several prefixes: theirs when they agree; else a fix the
@@ -835,35 +840,38 @@ enum Fixer {
         await statusRun(game, folder: folder, prefix: prefix, catalog: catalog).look
     }
 
+    /// A prefix-based fix has an aggregate state; other fixes can report build details.
+    static func look(_ game: Game, folder: URL, prefixes: [String], catalog: URL) async -> Look {
+        if game.needsPrefix {
+            return Look(state: await status(game, folder: folder, prefixes: prefixes, catalog: catalog))
+        }
+        return await look(game, folder: folder, prefix: nil, catalog: catalog)
+    }
+
     /// --status as it ran, every line it wrote, and what look makes of them: for
     /// a fix's report, which carries the installer's whole answer.
     static func statusRun(_ game: Game, folder: URL, prefix: String?, catalog: URL) async -> (lines: [String], look: Look) {
         let out = Collected()
         let code = await run(game, folder: folder, prefix: prefix, catalog: catalog, ["--status"]) { out.add($0) }
-        return (out.all, look(of: out.all, code: code))
+        let lines = out.all
+        return (lines, look(of: lines, code: code))
     }
+
+    private static let installerStates: [String: FixState] = [
+        "installed": .installed, "outdated": .outdated, "broken": .broken, "half": .half,
+        "absent": .absent, "norecipe": .noRecipe, "blocked": .blocked
+    ]
 
     /// "norecipe" is the word of an installer made for each build of the game
     /// for a build it has no recipe for yet; "blocked", of one that will not
     /// install here, with its reason on the "Why:" line.
     private static func look(of output: [String], code: Int32) -> Look {
         let lines = output.map { $0.trimmingCharacters(in: .whitespaces) }
-        let word = lines.first { ["installed", "outdated", "broken", "half", "absent", "norecipe", "blocked"].contains($0) }
         func after(_ prefix: String) -> String? {
             lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
         }
-        var look = Look(state: .noCarrier, build: after("Game build: "), note: after("Why: "))
-        guard code == 0, let word else { return look }
-        switch word {
-        case "installed": look.state = .installed
-        case "outdated": look.state = .outdated
-        case "half": look.state = .half
-        case "broken": look.state = .broken
-        case "norecipe": look.state = .noRecipe
-        case "blocked": look.state = .blocked
-        default: look.state = .absent
-        }
-        return look
+        let state = code == 0 ? lines.lazy.compactMap { installerStates[$0] }.first : nil
+        return Look(state: state ?? .noCarrier, build: after("Game build: "), note: after("Why: "))
     }
 
     /// Runs the game's installer on its folder, holding the lock the app and the
@@ -876,11 +884,9 @@ enum Fixer {
     static func run(_ game: Game, folder: URL, prefixes: [String], catalog: URL, _ extra: [String],
                     onProgress: (@Sendable (Double) -> Void)? = nil,
                     onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
-        guard game.needsPrefix, !prefixes.isEmpty else {
-            return await run(game, folder: folder, prefix: nil, catalog: catalog, extra, onProgress: onProgress, onLine: onLine)
-        }
-        for p in prefixes {
-            let code = await run(game, folder: folder, prefix: p, catalog: catalog, extra, onProgress: onProgress, onLine: onLine)
+        for prefix in installerPrefixes(game, prefixes) {
+            let code = await run(game, folder: folder, prefix: prefix, catalog: catalog, extra,
+                                 onProgress: onProgress, onLine: onLine)
             if code != 0 { return code }
         }
         return 0

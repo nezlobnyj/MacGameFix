@@ -143,10 +143,8 @@ extension Model {
                 do {
                     let line = try await Updater.update(kind)
                     let checkedAt = Date()
-                    try await AgentState.updateAsync { state in
-                        state[keyPath: AgentState.offered(kind)] = 0
-                        state[keyPath: AgentState.line(kind)] = line
-                        state[keyPath: AgentState.checked(kind)] = checkedAt
+                    try await AgentState.updateAsync {
+                        $0.noteCatalogCheck(kind, at: checkedAt, line: line, version: 0)
                     }
                     if line.hasPrefix("New") { taken.append(line) }
                 } catch {
@@ -161,7 +159,8 @@ extension Model {
                 taken.append("MacGameFix \(offer.version) is available.")
                 if appCannot == nil && appReady == nil { downloadApp() }
             }
-            updateLine = (taken + failed).isEmpty ? "Everything is up to date." : (taken + failed).joined(separator: " ")
+            let results = taken + failed
+            updateLine = results.isEmpty ? "Everything is up to date." : results.joined(separator: " ")
             status = updateLine
             logEvent("Updates: \(updateLine)")
             scan()

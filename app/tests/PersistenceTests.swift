@@ -6,7 +6,45 @@
 import Foundation
 
 enum PersistenceTests {
+    private static func checkPadOptionsMigration() throws {
+        let fixture = Data(#"""
+        {"hapticsGain": 2.5, "hapticsGainBluetooth": 1.5, "edgeHapticsGain": 3,
+         "xinputRumble": false, "bluetoothAsCable": false, "triggerR2": "weapon@6"}
+        """#.utf8)
+        let decoder = JSONDecoder()
+        let migrated = try decoder.decode(PadOptions.self, from: fixture)
+        let expected = PadOptions(bluetoothAsCable: false, hapticsGainCable: 2.5, edgeHapticsGainCable: 3,
+                                  hapticsGainBluetooth: 1.5, edgeHapticsGainBluetooth: 3,
+                                  xinput: "off", triggerR2: "weapon@6")
+        precondition(migrated == expected, "legacy gains provide defaults and modern connection gains take precedence")
+        let encoded = try JSONEncoder().encode(migrated)
+        let keys = (try JSONSerialization.jsonObject(with: encoded)) as? [String: Any] ?? [:]
+        precondition(Set(keys.keys) == ["bluetoothAsCable", "hapticsGainCable", "edgeHapticsGainCable",
+                                       "hapticsGainBluetooth", "edgeHapticsGainBluetooth", "xinput", "triggerR2"])
+        let roundTrip = try decoder.decode(PadOptions.self, from: encoded)
+        precondition(roundTrip == expected)
+    }
+
+    private static func checkCatalogUpdateState() throws {
+        let decoder = JSONDecoder()
+        let settings = try decoder.decode(AutoSettings.self, from: Data(#"{"updates":false}"#.utf8))
+        precondition(!settings.updates && settings.modulesUpdates && settings.updateMinutes == 60)
+        do {
+            _ = try decoder.decode(AutoSettings.self, from: Data(#"{"updates":"false"}"#.utf8))
+            preconditionFailure("invalid field types must fail decoding")
+        } catch DecodingError.typeMismatch { }
+        var state = try decoder.decode(AgentState.self, from: Data(#"{"available":123,"availableNotes":"Fix notes"}"#.utf8))
+        let now = Date()
+        state.noteCatalogCheck(.fixes, at: now, line: "Update check failed")
+        precondition(state.lastUpdateCheck == now && state.lastUpdate == "Update check failed")
+        precondition(state.available == 123 && state.availableNotes == "Fix notes")
+        state.noteCatalogCheck(.modules, at: now, line: "Modules available", version: 456, notes: "Module notes")
+        precondition(state.available == 123 && state.availableModules == 456 && state.availableModulesNotes == "Module notes")
+    }
+
     static func run(runnerPath: String) async throws {
+        try checkPadOptionsMigration()
+        try checkCatalogUpdateState()
         let fm = FileManager.default
 
         // 1. Corrupt pad.json causes PadStore.load() to throw and prevents subsequent update paths from overwriting it.

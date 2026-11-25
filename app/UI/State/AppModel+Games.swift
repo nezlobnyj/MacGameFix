@@ -13,6 +13,10 @@ extension Model {
 
     func setKept(_ hit: Hit, _ on: Bool) {
         if on, hit.game.inApp, !isKept(hit), !confirmGameApps([hit], keep: true) { objectWillChange.send(); return }
+        saveKept(hit, on)
+    }
+
+    private func saveKept(_ hit: Hit, _ on: Bool) {
         mutateSettings({ settings in
             settings.kept.removeAll { $0.key == hit.key }
             if on {
@@ -123,13 +127,10 @@ extension Model {
             hit.state = .unknown
             return hit
         }
-        if hit.game.needsPrefix {
-            hit.state = await Fixer.status(hit.game, folder: hit.folder, prefixes: hit.chosen.map(\.path.path),
-                                           catalog: resources)
-        } else {
-            let look = await Fixer.look(hit.game, folder: hit.folder, prefix: nil, catalog: resources)
-            (hit.state, hit.build, hit.note) = (look.state, look.build, look.note)
-        }
+        let look = await Fixer.look(hit.game, folder: hit.folder, prefixes: hit.chosen.map(\.path.path),
+                                    catalog: resources)
+        hit.state = look.state
+        if !hit.game.needsPrefix { (hit.build, hit.note) = (look.build, look.note) }
         if !hit.selectable { hit.selected = false }
         return hit
     }
@@ -172,10 +173,9 @@ extension Model {
         if install, !confirmGameApps(targets.filter(\.game.inApp), keep: keep) { return }
         busy = true
         Task {
-            var done = 0, failed = 0
-            for hit in targets {
-                done += 1
-                let doing = "\(install ? "Installing" : "Removing") \(hit.game.name) (\(done) of \(targets.count))"
+            var failed = 0
+            for (index, hit) in targets.enumerated() {
+                let doing = "\(install ? "Installing" : "Removing") \(hit.game.name) (\(index + 1) of \(targets.count))"
                 status = doing + "…"
                 note(""); note("▸ \(hit.game.name) — \(hit.folder.path)")
                 if hit.game.needsPrefix { for p in hit.chosen { note("  into the \(p.label)") } }
@@ -202,18 +202,7 @@ extension Model {
                     else if !took { failed += 1; h.outcome = "Did not take — see the log" }
                     else {
                         h.outcome = nil
-                        if install && keep && h.keepable {
-                            let key = h.key
-                            let kept = KeptGame(name: h.game.name, folder: h.folder.path,
-                                prefixes: h.game.needsPrefix ? h.chosen.map(\.path.path) : [])
-                            mutateSettings({
-                                $0.kept.removeAll { $0.key == key }
-                                $0.kept.append(kept)
-                            }) {
-                                self.refreshEvents()
-                                if !self.agentOn { self.setAgent(true) }
-                            }
-                        }
+                        if install && keep && h.keepable { saveKept(h, true) }
                     }
                     h.selected = false
                     hits[j] = h
@@ -228,7 +217,7 @@ extension Model {
                 }
             }
             busy = false
-            status = failed == 0 ? "Done: \(done) game(s)." : "Done, \(failed) of \(done) need attention."
+            status = failed == 0 ? "Done: \(targets.count) game(s)." : "Done, \(failed) of \(targets.count) need attention."
         }
     }
 

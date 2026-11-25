@@ -5,6 +5,13 @@
 
 import Foundation
 
+extension KeyedDecodingContainer {
+    /// Missing settings use their declared default; malformed values still throw.
+    func decodeOrDefault<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+}
+
 struct KeptGame: Codable, Hashable {
     var name: String
     var folder: String
@@ -97,26 +104,27 @@ struct AutoSettings: Codable {
 
     // Fields a later version added are absent from an older file: read what is there.
     init(from decoder: Decoder) throws {
+        self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        kept = try c.decodeIfPresent([KeptGame].self, forKey: .kept) ?? []
-        updates = try c.decodeIfPresent(Bool.self, forKey: .updates) ?? true
-        askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? false
-        modulesUpdates = try c.decodeIfPresent(Bool.self, forKey: .modulesUpdates) ?? true
-        modulesAskFirst = try c.decodeIfPresent(Bool.self, forKey: .modulesAskFirst) ?? false
-        appUpdates = try c.decodeIfPresent(Bool.self, forKey: .appUpdates) ?? true
-        updateMinutes = try c.decodeIfPresent(Int.self, forKey: .updateMinutes) ?? 60
-        modulesKept = try c.decodeIfPresent([String].self, forKey: .modulesKept) ?? []
-        modulesDeclined = try c.decodeIfPresent([String].self, forKey: .modulesDeclined) ?? []
-        rosettaKept = try c.decodeIfPresent([String].self, forKey: .rosettaKept) ?? []
-        rosettaDeclined = try c.decodeIfPresent([String].self, forKey: .rosettaDeclined) ?? []
-        modulesNewBuilds = try c.decodeIfPresent(Bool.self, forKey: .modulesNewBuilds) ?? true
-        seen = try c.decodeIfPresent(Date.self, forKey: .seen) ?? .distantPast
-        padBattery = try c.decodeIfPresent(Bool.self, forKey: .padBattery) ?? true
-        batteryIcon = try c.decodeIfPresent(String.self, forKey: .batteryIcon) ?? "raccoon"
-        gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? false
-        suppressAWDL = try c.decodeIfPresent(Bool.self, forKey: .suppressAWDL) ?? false
-        testingFixes = try c.decodeIfPresent(Bool.self, forKey: .testingFixes) ?? false
-        shaderCache = try c.decodeIfPresent(Bool.self, forKey: .shaderCache) ?? true
+        kept = try c.decodeOrDefault(.kept, kept)
+        updates = try c.decodeOrDefault(.updates, updates)
+        askFirst = try c.decodeOrDefault(.askFirst, askFirst)
+        modulesUpdates = try c.decodeOrDefault(.modulesUpdates, modulesUpdates)
+        modulesAskFirst = try c.decodeOrDefault(.modulesAskFirst, modulesAskFirst)
+        appUpdates = try c.decodeOrDefault(.appUpdates, appUpdates)
+        updateMinutes = try c.decodeOrDefault(.updateMinutes, updateMinutes)
+        modulesKept = try c.decodeOrDefault(.modulesKept, modulesKept)
+        modulesDeclined = try c.decodeOrDefault(.modulesDeclined, modulesDeclined)
+        rosettaKept = try c.decodeOrDefault(.rosettaKept, rosettaKept)
+        rosettaDeclined = try c.decodeOrDefault(.rosettaDeclined, rosettaDeclined)
+        modulesNewBuilds = try c.decodeOrDefault(.modulesNewBuilds, modulesNewBuilds)
+        seen = try c.decodeOrDefault(.seen, seen)
+        padBattery = try c.decodeOrDefault(.padBattery, padBattery)
+        batteryIcon = try c.decodeOrDefault(.batteryIcon, batteryIcon)
+        gameMode = try c.decodeOrDefault(.gameMode, gameMode)
+        suppressAWDL = try c.decodeOrDefault(.suppressAWDL, suppressAWDL)
+        testingFixes = try c.decodeOrDefault(.testingFixes, testingFixes)
+        shaderCache = try c.decodeOrDefault(.shaderCache, shaderCache)
     }
 
     private static func resolvePath(_ path: String) -> String {

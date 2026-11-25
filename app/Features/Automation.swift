@@ -75,25 +75,26 @@ struct AgentState: Codable {
     init() {}
 
     init(from decoder: Decoder) throws {
+        self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        games = try c.decodeIfPresent([String: GameMemory].self, forKey: .games) ?? [:]
-        events = try c.decodeIfPresent([AgentEvent].self, forKey: .events) ?? []
-        lastUpdateCheck = try c.decodeIfPresent(Date.self, forKey: .lastUpdateCheck) ?? .distantPast
-        lastUpdate = try c.decodeIfPresent(String.self, forKey: .lastUpdate) ?? ""
-        available = try c.decodeIfPresent(Int.self, forKey: .available) ?? 0
-        lastModulesCheck = try c.decodeIfPresent(Date.self, forKey: .lastModulesCheck) ?? .distantPast
-        lastModulesUpdate = try c.decodeIfPresent(String.self, forKey: .lastModulesUpdate) ?? ""
-        availableModules = try c.decodeIfPresent(Int.self, forKey: .availableModules) ?? 0
-        lastAppCheck = try c.decodeIfPresent(Date.self, forKey: .lastAppCheck) ?? .distantPast
-        lastApp = try c.decodeIfPresent(String.self, forKey: .lastApp) ?? ""
-        availableApp = try c.decodeIfPresent(String.self, forKey: .availableApp) ?? ""
-        availableAppPage = try c.decodeIfPresent(String.self, forKey: .availableAppPage) ?? ""
-        availableNotes = try c.decodeIfPresent(String.self, forKey: .availableNotes) ?? ""
-        availableModulesNotes = try c.decodeIfPresent(String.self, forKey: .availableModulesNotes) ?? ""
-        availableAppNotes = try c.decodeIfPresent(String.self, forKey: .availableAppNotes) ?? ""
+        games = try c.decodeOrDefault(.games, games)
+        events = try c.decodeOrDefault(.events, events)
+        lastUpdateCheck = try c.decodeOrDefault(.lastUpdateCheck, lastUpdateCheck)
+        lastUpdate = try c.decodeOrDefault(.lastUpdate, lastUpdate)
+        available = try c.decodeOrDefault(.available, available)
+        lastModulesCheck = try c.decodeOrDefault(.lastModulesCheck, lastModulesCheck)
+        lastModulesUpdate = try c.decodeOrDefault(.lastModulesUpdate, lastModulesUpdate)
+        availableModules = try c.decodeOrDefault(.availableModules, availableModules)
+        lastAppCheck = try c.decodeOrDefault(.lastAppCheck, lastAppCheck)
+        lastApp = try c.decodeOrDefault(.lastApp, lastApp)
+        availableApp = try c.decodeOrDefault(.availableApp, availableApp)
+        availableAppPage = try c.decodeOrDefault(.availableAppPage, availableAppPage)
+        availableNotes = try c.decodeOrDefault(.availableNotes, availableNotes)
+        availableModulesNotes = try c.decodeOrDefault(.availableModulesNotes, availableModulesNotes)
+        availableAppNotes = try c.decodeOrDefault(.availableAppNotes, availableAppNotes)
         engineSeen = try c.decodeIfPresent([String].self, forKey: .engineSeen)
-        engineNoted = try c.decodeIfPresent([String: String].self, forKey: .engineNoted) ?? [:]
-        gamesCatalog = try c.decodeIfPresent(Int.self, forKey: .gamesCatalog) ?? 0
+        engineNoted = try c.decodeOrDefault(.engineNoted, engineNoted)
+        gamesCatalog = try c.decodeOrDefault(.gamesCatalog, gamesCatalog)
         fixesKnown = try c.decodeIfPresent([String].self, forKey: .fixesKnown)
     }
 
@@ -144,6 +145,14 @@ struct AgentState: Codable {
     }
     static func offeredNotes(_ kind: CatalogKind) -> WritableKeyPath<AgentState, String> {
         kind == .fixes ? \.availableNotes : \.availableModulesNotes
+    }
+
+    mutating func noteCatalogCheck(_ kind: CatalogKind, at date: Date, line message: String,
+                                   version: Int? = nil, notes: String? = nil) {
+        self[keyPath: Self.checked(kind)] = date
+        self[keyPath: Self.line(kind)] = message
+        if let version { self[keyPath: Self.offered(kind)] = version }
+        if let notes { self[keyPath: Self.offeredNotes(kind)] = notes }
     }
 
     static func read() throws -> AgentState {
@@ -255,74 +264,51 @@ enum Agent {
         guard force || (on && now.timeIntervalSince(state[keyPath: AgentState.checked(kind)]) > every)
         else { return }
         let what = kind == .fixes ? "New fixes" : "New Wine modules"
-        if ask && !force {
-            var offeredVersion: Int?
-            var offeredNotes = ""
-            var statusLine = ""
-            do {
-                if let (version, notes) = try await Updater.check(kind) {
-                    if state[keyPath: AgentState.offered(kind)] != version {
-                        let brings = Notes.line(notes)
+        var version: Int?
+        var notes: String?
+        let line: String
+        do {
+            if ask && !force {
+                if let offer = try await Updater.check(kind) {
+                    version = offer.version
+                    notes = offer.notes ?? ""
+                    line = "\(what) are ready: catalog \(offer.version)."
+                    if state[keyPath: AgentState.offered(kind)] != offer.version {
+                        let brings = Notes.line(offer.notes)
                         events.append(AgentEvent(date: now, game: "",
-                                                 message: "\(what) are ready (catalog \(version)). Install them from the "
+                                                 message: "\(what) are ready (catalog \(offer.version)). Install them from the "
                                                      + "menu bar or MacGameFix's Settings." + (brings.isEmpty ? "" : " " + brings),
                                                  failed: false))
                     }
-                    offeredVersion = version
-                    offeredNotes = notes ?? ""
-                    statusLine = "\(what) are ready: catalog \(version)."
                 } else {
-                    offeredVersion = 0
-                    statusLine = "The \(kind.noun) are up to date (catalog \(Catalog.active(kind).manifest?.version ?? 0))."
+                    version = 0
+                    notes = ""
+                    line = "The \(kind.noun) are up to date (catalog \(Catalog.active(kind).manifest?.version ?? 0))."
                 }
-            } catch {
-                statusLine = "Update check failed: \(error.localizedDescription)"
-            }
-            let offeredVal = offeredVersion
-            let offeredN = offeredNotes
-            let statusL = statusLine
-            state = try await AgentState.updateAsync { current in
-                current[keyPath: AgentState.checked(kind)] = now
-                if let offeredVal {
-                    current[keyPath: AgentState.offered(kind)] = offeredVal
-                    current[keyPath: AgentState.offeredNotes(kind)] = offeredN
+            } else {
+                let before = kind == .fixes ? Set(Catalog.games(in: Catalog.active().dir).map(\.name)) : []
+                line = try await Updater.update(kind)
+                version = 0
+                notes = ""
+                let added = kind == .fixes
+                    ? Catalog.games(in: Catalog.active().dir).map(\.name).filter { !before.contains($0) } : []
+                let brings = line.hasPrefix(what) ? Notes.line(Catalog.active(kind).manifest?.notes) : ""
+                if !added.isEmpty {
+                    events.append(AgentEvent(date: now, game: "", message: "New fixes: " + added.joined(separator: ", ")
+                                                 + (brings.isEmpty ? "" : ". " + brings), failed: false))
+                } else if line.hasPrefix(what) {
+                    events.append(AgentEvent(date: now, game: "",
+                                             message: (kind == .fixes ? "The fixes were updated." : "The Wine modules were updated.")
+                                                 + (brings.isEmpty ? "" : " " + brings),
+                                             failed: false))
                 }
-                current[keyPath: AgentState.line(kind)] = statusL
-            }
-            return
-        }
-        let before = Set(Catalog.games(in: Catalog.active().dir).map(\.name))
-        var updatedLine: String?
-        var errorLine: String?
-        do {
-            let line = try await Updater.update(kind)
-            updatedLine = line
-            let added = kind == .fixes
-                ? Catalog.games(in: Catalog.active().dir).map(\.name).filter { !before.contains($0) } : []
-            let brings = line.hasPrefix(what) ? Notes.line(Catalog.active(kind).manifest?.notes) : ""
-            if !added.isEmpty {
-                events.append(AgentEvent(date: now, game: "", message: "New fixes: " + added.joined(separator: ", ")
-                                             + (brings.isEmpty ? "" : ". " + brings), failed: false))
-            } else if line.hasPrefix(what) {
-                events.append(AgentEvent(date: now, game: "",
-                                         message: (kind == .fixes ? "The fixes were updated." : "The Wine modules were updated.")
-                                             + (brings.isEmpty ? "" : " " + brings),
-                                         failed: false))
             }
         } catch {
-            errorLine = "Update check failed: \(error.localizedDescription)"
+            line = "Update check failed: \(error.localizedDescription)"
         }
-        let uLine = updatedLine
-        let eLine = errorLine
-        state = try await AgentState.updateAsync { current in
-            current[keyPath: AgentState.checked(kind)] = now
-            if let uLine {
-                current[keyPath: AgentState.offered(kind)] = 0
-                current[keyPath: AgentState.offeredNotes(kind)] = ""
-                current[keyPath: AgentState.line(kind)] = uLine
-            } else if let eLine {
-                current[keyPath: AgentState.line(kind)] = eLine
-            }
+        let offeredVersion = version, offeredNotes = notes
+        state = try await AgentState.updateAsync {
+            $0.noteCatalogCheck(kind, at: now, line: line, version: offeredVersion, notes: offeredNotes)
         }
     }
 
@@ -475,9 +461,7 @@ enum Agent {
             guard changed || everything || now.timeIntervalSince(memory.checked) > recheck else { continue }
             if isRunning(game, processSnapshot: processSnapshot) { continue }
 
-            let look = game.needsPrefix
-                ? Fixer.Look(state: await Fixer.status(game, folder: folder, prefixes: kept.prefixes, catalog: catalogDir))
-                : await Fixer.look(game, folder: folder, prefix: nil, catalog: catalogDir)
+            let look = await Fixer.look(game, folder: folder, prefixes: kept.prefixes, catalog: catalogDir)
             let word = look.state
             let refused = word == .blocked || (word == .half && game.inApp)
             var event: AgentEvent?
@@ -485,20 +469,24 @@ enum Agent {
                 if memory.state != "installed" && !memory.state.isEmpty {
                     event = AgentEvent(date: now, game: game.name, message: "The fix is in place.", failed: false)
                 }
+                memory.state = "installed"
             } else if word == .noCarrier {
                 event = failure(game, now, "The installer found nothing in the game folder for the fix to ride on.",
                                 output: [], catalog: catalog)
+                memory.state = "failed"
             } else if refused {
                 if memory.state != "blocked" || memory.build != build {
                     event = AgentEvent(date: now, game: game.name,
                                        message: look.note ?? "The installer cannot install the fix here.", failed: false)
                 }
+                memory.state = "blocked"
             } else if word == .noRecipe {
                 if memory.state != "norecipe" || memory.build != build {
                     event = AgentEvent(date: now, game: game.name,
                                        message: "No recipe for this build yet; MacGameFix puts it back when one arrives.",
                                        failed: false)
                 }
+                memory.state = "norecipe"
             } else {
                 let out = Collected()
                 let code = await Fixer.run(game, folder: folder, prefixes: kept.prefixes, catalog: catalogDir, []) {
@@ -521,10 +509,6 @@ enum Agent {
                 }
                 memory.state = after == .installed ? "installed" : "failed"
             }
-            if word == .installed { memory.state = "installed" }
-            if word == .noCarrier { memory.state = "failed" }
-            if word == .noRecipe { memory.state = "norecipe" }
-            if refused { memory.state = "blocked" }
             memory.build = build
             memory.catalog = catalog
             memory.checked = now
@@ -609,6 +593,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
 enum LaunchAgent {
     static let label = "io.github.macgamefix.agent"
+    private static var domain: String { "gui/\(getuid())" }
+    private static var service: String { "\(domain)/\(label)" }
+
     static var plist: URL { Paths.home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
     static var enabled: Bool { FileManager.default.fileExists(atPath: plist.path) }
 
@@ -634,17 +621,17 @@ enum LaunchAgent {
     static func enable(executable: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-        launchctl(["bootout", "gui/\(getuid())/\(label)"])
+        launchctl(["bootout", service])
         try job(executable: executable).write(to: plist)
-        launchctl(["bootstrap", "gui/\(getuid())", plist.path])
+        launchctl(["bootstrap", domain, plist.path])
     }
 
     static func start() {
-        launchctl(["kickstart", "gui/\(getuid())/\(label)"])
+        launchctl(["kickstart", service])
     }
 
     static func disable() {
-        launchctl(["bootout", "gui/\(getuid())/\(label)"])
+        launchctl(["bootout", service])
         try? FileManager.default.removeItem(at: plist)
     }
 
