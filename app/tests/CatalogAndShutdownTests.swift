@@ -232,8 +232,7 @@ enum CatalogAndShutdownTests {
         await MainActor.run {
             let app = NSApplication.shared
             _ = app
-            agent.deferAppKitReplyForTesting = true
-            agent.onTerminateReply = { _ in replyBox.replied = true }
+            agent.onTerminateReplyForTesting = { replyBox.replied = true }
             agent.performPassForTesting {
                 _ = await Engine.run(testTarget, catalog: slowCatalog, []) { _ in }
             }
@@ -287,6 +286,10 @@ enum CatalogAndShutdownTests {
                          "valid peer quit-all sent after startup must be honored when not relaunching")
 
             let windowDelegate = WindowApp()
+            WindowApp.busy = false
+            precondition(windowDelegate.applicationShouldTerminateAfterLastWindowClosed(app))
+            precondition(windowDelegate.applicationShouldTerminate(app) == .terminateNow && !AppLifetime.quitting,
+                         "closing the last window must leave the menu agent running")
             AppLifetime.relaunching = true
             AppLifetime.quitting = false
             WindowApp.busy = false

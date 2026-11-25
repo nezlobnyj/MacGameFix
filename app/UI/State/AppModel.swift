@@ -68,7 +68,7 @@ final class Model: ObservableObject {
     @Published var engineRows: [EngineRow] = []
     @Published var appManagementBlocked: [String] = []
     @Published var engineBuilds: [EngineBuild] = []
-    @Published var pad = (try? PadStore.load()) ?? PadStore()
+    @Published var pad = PadStore()
     @Published var padGames: [InstalledGame] = []
     @Published var localProfileNotes: [String: String] = [:]
     @Published var probeGames: [ProbeGame] = []
@@ -129,13 +129,14 @@ final class Model: ObservableObject {
                 settingsError = message
                 logEvent(message)
             }
-            startWindowServices()
+            pad = (try? await FileLock.performIO { try PadStore.load() }) ?? PadStore()
+            await startWindowServices()
             settingsReady = true
             scan()
         }
     }
 
-    private func startWindowServices() {
+    private func startWindowServices() async {
         AWDL.start()
         loadCatalog()
         refreshEvents()
@@ -144,11 +145,10 @@ final class Model: ObservableObject {
                                                                          deliverImmediately: true)
         }
         if agentOn, let me = Bundle.main.executablePath {
-            if LaunchAgent.isCurrent(executable: me) {
-                LaunchAgent.start()
-            } else {
-                try? LaunchAgent.enable(executable: me)
-            }
+            await Task.detached {
+                if LaunchAgent.isCurrent(executable: me) { LaunchAgent.start() }
+                else { try? LaunchAgent.enable(executable: me) }
+            }.value
         }
         if !updateChoicesAgree { setUpdateMode(updateMode) }
         lookForApp()

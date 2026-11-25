@@ -15,6 +15,7 @@ import GameController
 
 @MainActor
 final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var openingWindow = false
     private var item: NSStatusItem?
     private var timer: Timer?
     private var batteryTimer: Timer?
@@ -24,8 +25,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastLook: Date?
     private let startedAt = Date()
     private let bundleFD: Int32 = open(Bundle.main.bundleURL.path, O_RDONLY | O_CLOEXEC)
-    var deferAppKitReplyForTesting = false
-    var onTerminateReply: ((Bool) -> Void)?
+    var onTerminateReplyForTesting: (() -> Void)?
 
     deinit {
         if bundleFD >= 0 { close(bundleFD) }
@@ -35,15 +35,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Launch Services can override the pre-run policy during startup.
         // Reassert it after launch so the background agent never owns a Dock icon.
         NSApp.setActivationPolicy(.accessory)
-        let start = startedAt
-        DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
-                                                            queue: .main) { note in
-            MainActor.assumeIsolated {
-                guard AppLifetime.shouldHonorQuitNotification(note, processStartedAt: start) else { return }
-                AppLifetime.quitting = true
-                NSApp.terminate(nil)
-            }
-        }
+        AppLifetime.listenForPeerQuit(processStartedAt: startedAt)
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
@@ -133,29 +125,32 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = nil
         batteryTimer?.invalidate()
         batteryTimer = nil
-        if looking || InstallLock.isHeldInProcess {
-            quitWaiting = true
-            InstallLock.notifyWhenReleasedInProcess { [weak self] in
-                Task { @MainActor in
-                    self?.completePendingTerminationIfIdle()
-                }
-            }
-            return .terminateLater
+        guard waitingForWork else {
+            stopListeningForTermination()
+            return .terminateNow
         }
+        quitWaiting = true
+        InstallLock.notifyWhenReleasedInProcess { [weak self] in
+            Task { @MainActor in self?.completePendingTerminationIfIdle() }
+        }
+        return .terminateLater
+    }
+
+    private var waitingForWork: Bool { looking || InstallLock.isHeldInProcess }
+
+    private func stopListeningForTermination() {
         termSource?.cancel()
         termSource = nil
-        return .terminateNow
     }
 
     private func completePendingTerminationIfIdle() {
-        guard quitWaiting, !looking, !InstallLock.isHeldInProcess else { return }
+        guard quitWaiting, !waitingForWork else { return }
         quitWaiting = false
-        termSource?.cancel()
-        termSource = nil
-        let callback = onTerminateReply
-        onTerminateReply = nil
-        callback?(true)
-        if !deferAppKitReplyForTesting {
+        stopListeningForTermination()
+        if let reply = onTerminateReplyForTesting {
+            onTerminateReplyForTesting = nil
+            reply()
+        } else {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
     }
@@ -310,10 +305,17 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             open.activate()
             return
         }
+        guard !openingWindow else { return }
+        openingWindow = true
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         config.arguments = review ? ["--review"] : []
-        NSWorkspace.shared.openApplication(at: Self.resolveBundleURL(bundleFD: bundleFD), configuration: config)
+        NSWorkspace.shared.openApplication(at: Self.resolveBundleURL(bundleFD: bundleFD), configuration: config) { [weak self] _, error in
+            Task { @MainActor in
+                self?.openingWindow = false
+                if let error { NSLog("Could not open MacGameFix: %@", error.localizedDescription) }
+            }
+        }
     }
 }
 

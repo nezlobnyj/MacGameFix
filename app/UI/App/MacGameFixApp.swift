@@ -68,6 +68,16 @@ enum AppLifetime {
         )
     }
 
+    static func listenForPeerQuit(processStartedAt: Date) {
+        DistributedNotificationCenter.default().addObserver(forName: quitNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard shouldHonorQuitNotification(note, processStartedAt: processStartedAt) else { return }
+                quitting = true
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     static func shouldHonorQuitNotification(_ notification: Notification, processStartedAt: Date) -> Bool {
         guard !relaunching else { return false }
         let info = notification.userInfo
@@ -93,7 +103,7 @@ final class WindowApp: NSObject, NSApplicationDelegate {
         didSet {
             if !busy && quitWaiting {
                 quitWaiting = false
-                if quitAllWhenDone && !AppLifetime.relaunching { AppLifetime.quitPeers() }
+                if quitAllWhenDone { AppLifetime.quitPeers() }
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
@@ -104,15 +114,7 @@ final class WindowApp: NSObject, NSApplicationDelegate {
     private let startedAt = Date()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let start = startedAt
-        DistributedNotificationCenter.default().addObserver(forName: AppLifetime.quitNotification, object: nil,
-                                                            queue: .main) { note in
-            MainActor.assumeIsolated {
-                guard AppLifetime.shouldHonorQuitNotification(note, processStartedAt: start) else { return }
-                AppLifetime.quitting = true
-                NSApp.terminate(nil)
-            }
-        }
+        AppLifetime.listenForPeerQuit(processStartedAt: startedAt)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
