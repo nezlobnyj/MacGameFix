@@ -107,21 +107,19 @@ enum Fans {
             return "This build of MacGameFix carries no fan helper."
         }
         let verb = install ? "--install" : "--remove"
-        if !prefix.isEmpty {
+        let failure = "The helper could not be \(install ? "installed" : "removed")."
+        let error: String?
+        if prefix.isEmpty {
+            error = ProcessRunner.runElevated(
+                command: ProcessRunner.shellQuote(bundled.path) + " " + verb,
+                prompt: "MacGameFix \(install ? "installs" : "removes") the helper that runs the fans at full speed for the games that ask.",
+                failureMessage: failure
+            )
+        } else {
             // The tests: no root, no prompt, nothing started.
             let result = ProcessRunner.run(bundled.path, [verb], environment: ["MGF_FANS_PREFIX": prefix])
-            if result.status == 0 {
-                stageNotProtonRow(install)
-                return nil
-            }
-            return result.output.isEmpty ? "The helper could not be \(install ? "installed" : "removed")." : result.output
+            error = result.status == 0 ? nil : (result.output.isEmpty ? failure : result.output)
         }
-        let command = ProcessRunner.shellQuote(bundled.path) + " " + verb
-        let error = ProcessRunner.runElevated(
-            command: command,
-            prompt: "MacGameFix \(install ? "installs" : "removes") the helper that runs the fans at full speed for the games that ask.",
-            failureMessage: "The helper could not be \(install ? "installed" : "removed")."
-        )
         if error == nil {
             stageNotProtonRow(install)
         }

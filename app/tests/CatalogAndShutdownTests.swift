@@ -8,7 +8,34 @@ import CryptoKit
 import Foundation
 
 enum CatalogAndShutdownTests {
+    private static func checkRunnerDiscovery() throws {
+        let fm = FileManager.default
+        let runners = Engine.notproton.appendingPathComponent("runners")
+        let names = ["crossover-27.0.0.41069", "crossover-27.0.0.41069-fex"]
+        for name in names.reversed() {
+            let root = runners.appendingPathComponent("\(name)/CrossOver")
+            let intel = root.appendingPathComponent("lib/wine/x86_64-unix")
+            let config = root.appendingPathComponent("etc")
+            try fm.createDirectory(at: intel, withIntermediateDirectories: true)
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            try Data().write(to: intel.appendingPathComponent("ntdll.so"))
+            try #""BuildTag" = "cxpreview-20261006-rc2""#.write(
+                to: config.appendingPathComponent("CrossOver.conf"), atomically: true, encoding: .utf8)
+            if name.hasSuffix("-fex") {
+                try fm.createDirectory(at: root.appendingPathComponent("lib/wine/aarch64-unix"),
+                                       withIntermediateDirectories: true)
+            }
+        }
+        defer { for name in names { try? fm.removeItem(at: runners.appendingPathComponent(name)) } }
+        let targets = Engine.targets().filter {
+            $0.app == nil && names.contains($0.root.deletingLastPathComponent().lastPathComponent)
+        }
+        precondition(targets.map(\.name) == names.map { "NotProton runner · CrossOver Preview 20261006 (\($0))" })
+        precondition(targets.map(\.fex) == [false, true])
+    }
+
     static func runSignedModuleTests(root: URL) async throws -> (modRoot: URL, keyFile: URL, pubKey: String, testTarget: EngineTarget) {
+        try checkRunnerDiscovery()
         let fm = FileManager.default
         let modRoot = root.appendingPathComponent("modules-test")
         let modSrc = modRoot.appendingPathComponent("src")

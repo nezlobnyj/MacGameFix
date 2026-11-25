@@ -229,9 +229,7 @@ install)
   done
   mv "$SAVE/installed.list.new" "$SAVE/installed.list"
   rm -f "$SAVE/off.list"      # a note older scripts kept; the list alone says what is in
-  refresh_prefixes
-  resign
-  say "Installed the modules for CrossOver $BUILD into $ROOT." ;;
+  result="Installed the modules for CrossOver $BUILD into $ROOT." ;;
 --restore)
   [ -d "$SAVE" ] || { say "Nothing of MacGameFix's is in $ROOT."; exit 0; }
   for f in x86_64-windows/winebus.sys x86_64-windows/mmdevapi.dll x86_64-windows/hidclass.sys \
@@ -264,8 +262,10 @@ install)
   else
     rm -f "$SAVE/off.list"
   fi
-  refresh_prefixes
-  resign
-  say "Put CrossOver's own files back in $ROOT." ;;
+  result="Put CrossOver's own files back in $ROOT." ;;
 *) sed -n '4,6p' "$0"; exit 2 ;;
 esac
+
+refresh_prefixes
+resign
+say "$result"

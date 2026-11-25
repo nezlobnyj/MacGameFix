@@ -20,7 +20,7 @@ struct EngineTarget: Identifiable, Hashable {
     /// CrossOver's build, as CFBundleVersion and the runner folders name it.
     let build: String
     /// "CrossOver Preview 20261006", or "NotProton runner crossover-27.0.0.41069-fex".
-    let name: String
+    var name: String
     /// The app, for a CrossOver app; nil for a runner.
     let app: URL?
     /// Whether it has the FEX (arm64) side as well as the Intel one.
@@ -175,62 +175,54 @@ enum Engine {
     static func targets() -> [EngineTarget] {
         let fm = FileManager.default
         var found: [EngineTarget] = []
-        func wine(_ root: URL) -> Bool {
-            fm.fileExists(atPath: root.appendingPathComponent("lib/wine/x86_64-unix/ntdll.so").path)
+        func sortedContents(of directory: URL) -> [URL] {
+            ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
         }
-        func fex(_ root: URL) -> Bool {
-            fm.fileExists(atPath: root.appendingPathComponent("lib/wine/aarch64-unix").path)
+        func addTarget(root: URL, build: String, app: URL?) {
+            guard fm.fileExists(atPath: root.appendingPathComponent("lib/wine/x86_64-unix/ntdll.so").path) else { return }
+            let release = release(of: root, build: build)
+            let name = (app == nil ? "NotProton runner · CrossOver " : "CrossOver ") + release
+            let fex = fm.fileExists(atPath: root.appendingPathComponent("lib/wine/aarch64-unix").path)
+            found.append(EngineTarget(root: root, build: build, name: name, app: app, fex: fex, release: release))
         }
         let appDirs = ProcessInfo.processInfo.environment["MACGAMEFIX_HOME"] == nil
             ? [URL(fileURLWithPath: "/Applications"), Paths.home.appendingPathComponent("Applications")]
             : [Paths.home.appendingPathComponent("Applications")]
         for dir in appDirs {
-            for app in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            for app in sortedContents(of: dir)
             where app.pathExtension == "app" && app.lastPathComponent.lowercased().hasPrefix("crossover") {
                 let root = app.appendingPathComponent("Contents/SharedSupport/CrossOver")
                 let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
-                guard wine(root), let build = info?["CFBundleVersion"] as? String else { continue }
-                let release = release(of: root, build: build)
-                found.append(EngineTarget(root: root, build: build, name: "CrossOver \(release)", app: app,
-                                          fex: fex(root), release: release))
+                guard let build = info?["CFBundleVersion"] as? String else { continue }
+                addTarget(root: root, build: build, app: app)
             }
         }
-        let runners = notproton.appendingPathComponent("runners")
-        for runner in ((try? fm.contentsOfDirectory(at: runners, includingPropertiesForKeys: nil)) ?? [])
-            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+        for runner in sortedContents(of: notproton.appendingPathComponent("runners"))
         where runner.lastPathComponent.hasPrefix("crossover-") {
-            let root = runner.appendingPathComponent("CrossOver")
-            guard wine(root) else { continue }
             let build = String(runner.lastPathComponent.dropFirst("crossover-".count).split(separator: "-").first ?? "")
-            let release = release(of: root, build: build)
-            found.append(EngineTarget(root: root, build: build, name: "NotProton runner · CrossOver \(release)",
-                                      app: nil, fex: fex(root), release: release))
+            addTarget(root: runner.appendingPathComponent("CrossOver"), build: build, app: nil)
         }
-        // Several copies of one CrossOver (CrossOver.app and a patched copy, or two runners of one
-        // release) are told apart by their app or runner folder.
-        let names = found.map(\.name)
-        for i in found.indices where names.filter({ $0 == names[i] }).count > 1 {
+        // Copies of the same release use their app or runner folder to distinguish them.
+        let counts = found.reduce(into: [String: Int]()) { $0[$1.name, default: 0] += 1 }
+        for i in found.indices where counts[found[i].name, default: 0] > 1 {
             let file = found[i].app?.lastPathComponent ?? found[i].root.deletingLastPathComponent().lastPathComponent
-            found[i] = EngineTarget(root: found[i].root, build: found[i].build, name: "\(found[i].name) (\(file))",
-                                    app: found[i].app, fex: found[i].fex, release: found[i].release)
+            found[i].name += " (\(file))"
         }
         return found
     }
 
+    private static let installerStates: [String: EngineState] = [
+        "installed": .installed, "outdated": .outdated, "half": .half,
+        "absent": .absent, "nomodules": .noModules
+    ]
+
     static func status(_ target: EngineTarget, part: EnginePart? = nil, catalog: URL) async -> EngineState {
         let out = Collected()
         let code = await run(target, part: part, catalog: catalog, ["--status"]) { out.add($0) }
-        let word = out.all.map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { ["installed", "outdated", "half", "absent", "nomodules"].contains($0) }
-        guard code == 0, let word else { return .unknown }
-        switch word {
-        case "installed": return .installed
-        case "outdated": return .outdated
-        case "half": return .half
-        case "nomodules": return .noModules
-        default: return .absent
-        }
+        guard code == 0 else { return .unknown }
+        return out.all.lazy.compactMap { installerStates[$0.trimmingCharacters(in: .whitespaces)] }
+            .first ?? .unknown
     }
 
     /// Runs engine-modules.sh on one CrossOver, under the lock the game
@@ -276,7 +268,7 @@ enum Engine {
         guard settings.modulesUpdates else { return [] }
         let catalog = Catalog.active(.modules).dir
         let targets = Engine.targets()
-        let builds = Engine.builds(in: catalog)
+        let builds = Dictionary(Engine.builds(in: catalog).map { ($0.build, $0) }, uniquingKeysWith: { first, _ in first })
         // The first look only learns what is there: those runners are not new.
         let firstLook = state.engineSeen == nil
         let seen = Set(state.engineSeen ?? [])
@@ -297,7 +289,7 @@ enum Engine {
                 guard !settings.declined(part, path) else { continue }
                 let kept = settings.kept(part, path)
                 let fresh = !firstLook && !seen.contains(path) && target.app == nil && runnerKept && settings.modulesNewBuilds
-                guard let build = builds.first(where: { $0.build == target.build }) else {
+                guard let build = builds[target.build] else {
                     if fresh { deferred.insert(path) }
                     continue
                 }

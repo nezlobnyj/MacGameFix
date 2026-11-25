@@ -24,7 +24,7 @@ struct EngineView: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Spacer()
-                            Button("Check Again") { model.checkAppManagement() }
+                            Button("Check Again") { Task { await model.checkAppManagement() } }
                             Button("Open App Management…") { model.openAppManagement() }
                                 .keyboardShortcut(.defaultAction)
                         }

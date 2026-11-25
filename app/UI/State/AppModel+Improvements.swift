@@ -123,9 +123,7 @@ extension Model {
 
     func setEngineOn(_ row: EngineRow, _ on: Bool) {
         if on, row.target.app != nil, !confirmApp([row]) { objectWillChange.send(); return }
-        mutateSettings({ $0.setKept(row.part, row.target.key, on) }) {
-            await self.runEngineBatch([row], install: on)
-        }
+        setEngineSelection([row], on)
     }
 
     func missingImprovements(_ game: Game) -> [EnginePart] {
@@ -146,6 +144,10 @@ extension Model {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if on, rows.contains(where: { $0.target.app != nil }), !confirmApp(rows.filter { $0.target.app != nil }) { return }
+        setEngineSelection(rows, on)
+    }
+
+    private func setEngineSelection(_ rows: [EngineRow], _ on: Bool) {
         mutateSettings({ settings in
             for row in rows { settings.setKept(row.part, row.target.key, on) }
         }) {
@@ -173,13 +175,18 @@ extension Model {
         return true
     }
 
-    func allowedToChange(_ rows: [EngineRow]) -> [EngineRow] {
-        var may: [String: Bool] = [:]
-        for row in rows where may[row.target.root.path] == nil { may[row.target.root.path] = Model.mayChange(row.target) }
-        let blocked = rows.filter { may[$0.target.root.path] == false }
+    private func checkEnginePermissions(_ rows: [EngineRow]) async -> (allowed: [EngineRow], refused: [String]) {
+        let may = await Task.detached {
+            var result: [String: Bool] = [:]
+            for row in rows where result[row.target.root.path] == nil {
+                result[row.target.root.path] = Model.mayChange(row.target)
+            }
+            return result
+        }.value
+        let refused = rows.filter { may[$0.target.root.path] == false }.map(\.target.name)
         appManagementBlocked = Model.blockedNames(before: appManagementBlocked, checked: rows.map(\.target.name),
-                                                  refused: blocked.map(\.target.name))
-        return rows.filter { row in !blocked.contains { $0.id == row.id } }
+                                                  refused: refused)
+        return (rows.filter { may[$0.target.root.path] != false }, refused)
     }
 
     nonisolated static func blockedNames(before: [String], checked: [String], refused: [String]) -> [String] {
@@ -188,8 +195,8 @@ extension Model {
         return names
     }
 
-    func checkAppManagement() {
-        _ = allowedToChange(engineRows.filter {
+    func checkAppManagement() async {
+        _ = await checkEnginePermissions(engineRows.filter {
             $0.target.app != nil && (engineKept($0) || appManagementBlocked.contains($0.target.name))
         })
     }
@@ -206,13 +213,14 @@ extension Model {
 
     func runEngineBatch(_ rows: [EngineRow], install: Bool) async {
         guard !busy, !rows.isEmpty else { return }
-        let allowed = allowedToChange(rows)
-        let refused = Array(Set(rows.filter { row in !allowed.contains { $0.id == row.id } }.map(\.target.name))).sorted()
+        busy = true
+        defer { busy = false }
+        let (allowed, blocked) = await checkEnginePermissions(rows)
+        let refused = Set(blocked).sorted()
         let needs = refused.isEmpty ? "" : " " + ListFormatter.localizedString(byJoining: refused)
             + " " + (refused.count == 1 ? "needs" : "need") + " App Management: see Improvements."
         guard !allowed.isEmpty else { status = needs.trimmingCharacters(in: .whitespaces); return }
         let rows = allowed
-        busy = true
         var failed = 0
         for (n, row) in rows.enumerated() {
             status = "\(install ? "Installing \(row.part.title) into" : "Removing \(row.part.title) from") \(row.target.name)"
@@ -230,7 +238,6 @@ extension Model {
             }
             if code != 0 || !took { failed += 1 }
         }
-        busy = false
         status = (failed == 0 ? "Done." : "\(failed) of \(rows.count) need attention — see the log in Settings.") + needs
     }
 
@@ -253,9 +260,7 @@ extension Model {
             }
             if !appManagementChecked {
                 appManagementChecked = true
-                let apps = rows.filter { $0.target.app != nil && engineKept($0) }
-                    .reduce(into: [EngineRow]()) { kept, row in if !kept.contains(where: { $0.target.id == row.target.id }) { kept.append(row) } }
-                if !apps.isEmpty { _ = allowedToChange(apps) }
+                _ = await checkEnginePermissions(rows.filter { $0.target.app != nil && engineKept($0) })
             }
             if padAvailable && !padWritten {
                 padWritten = true
