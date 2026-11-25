@@ -45,6 +45,8 @@ enum DiscoveryTests {
         precondition(Set(roots.map(\.path)) == Set([configured, other, standard].map(\.canonicalPath)),
                      "preference, default and engine roots must merge and deduplicate")
 
+        try checkSteamPrefixes(in: standard, library: root.appendingPathComponent("Shared Steam Library"))
+
         let game = discovered.first { $0.executable == unique }!
         var store = PadStore()
         let learned = await store.learnStore([game])
@@ -253,4 +255,41 @@ enum DiscoveryTests {
         precondition(definition.root(for: alternative) == nil, "an alternate executable alone must not satisfy the primary layout")
         print("Programs preference, shortcut patch matching, originating prefix, shared library and Steam deduplication tests passed.")
     }
+
+    private static func checkSteamPrefixes(in bottleRoot: URL, library: URL) throws {
+        let fm = FileManager.default
+        let bottle = bottleRoot.appendingPathComponent("Steam Bottle")
+        let config = bottle.appendingPathComponent("drive_c/Program Files (x86)/Steam/config")
+        let registry = bottle.appendingPathComponent("drive_c/windows/system32")
+        let drives = bottle.appendingPathComponent("dosdevices")
+        let steamapps = library.appendingPathComponent("steamapps")
+        let common = steamapps.appendingPathComponent("common")
+        let game = common.appendingPathComponent("Game")
+        let prefix = steamapps.appendingPathComponent("compatdata/4242/pfx")
+        defer { try? fm.removeItem(at: bottle) }
+        for folder in [config, registry, drives, game, prefix] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: drives.appendingPathComponent("s:"), withDestinationURL: library)
+        try #""path" "S:""#.write(to: config.appendingPathComponent("libraryfolders.vdf"), atomically: true, encoding: .utf8)
+        try #""installdir" "Game""#.write(to: steamapps.appendingPathComponent("appmanifest_4242.acf"), atomically: true, encoding: .utf8)
+        try Data().write(to: prefix.appendingPathComponent("user.reg"))
+        let dinput = registry.appendingPathComponent("dinput8.dll")
+        try Data().write(to: dinput)
+
+        let context = Libraries.ScanContext()
+        precondition(context.bottleCommonLibraries == Libraries.bottleLibraries())
+        precondition(context.bottleCommonLibraries.map(\.canonicalPath).contains(common.canonicalPath))
+        let prefixes = Libraries.prefixes(for: game, context: context)
+        precondition(prefixes == Libraries.prefixes(for: game))
+        precondition(prefixes.map(\.kind) == [.steamPlay, .bottle])
+        precondition(prefixes.map { $0.path.canonicalPath } == [prefix.canonicalPath, bottle.canonicalPath])
+
+        try fm.removeItem(at: dinput)
+        let withoutDinput = Libraries.ScanContext()
+        precondition(Libraries.prefixes(for: game, context: withoutDinput) == [prefixes[0]])
+        precondition(Libraries.prefixes(for: game) == [prefixes[0]])
+        precondition(withoutDinput.bottleCommonLibraries == context.bottleCommonLibraries)
+    }
+
 }

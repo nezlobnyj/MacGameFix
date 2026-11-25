@@ -340,7 +340,7 @@ enum Libraries {
     final class ScanContext {
         let bottleRoots: [URL]
         let bottles: [URL]
-        let bottleDriveCPaths: [(bottle: URL, canonicalBottle: URL, driveCPrefix: String)]
+        let bottleDriveCPaths: [(canonicalBottle: URL, driveCPrefix: String)]
         let bottleDeclaredLibraries: [(bottle: URL, declaredPaths: Set<String>)]
         let bottleCommonLibraries: [URL]
         let nativeSteamLibraries: [URL]
@@ -352,46 +352,21 @@ enum Libraries {
         init() {
             let fm = FileManager.default
             let roots = Libraries.bottleRoots()
+            let foundBottles = Libraries.bottles(in: roots)
             self.bottleRoots = roots
-
-            var foundBottles: [URL] = []
-            var seenBottles = Set<String>()
-            for root in roots {
-                for b in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-                where fm.fileExists(atPath: b.appendingPathComponent("drive_c").path) {
-                    if seenBottles.insert(b.standardizedFileURL.path).inserted { foundBottles.append(b) }
-                }
-            }
             self.bottles = foundBottles
-            self.bottleDriveCPaths = foundBottles.map { bottle in
-                let canonical = bottle.resolvingSymlinksInPath()
-                let driveCPrefix = bottle.appendingPathComponent("drive_c").resolvingSymlinksInPath().path + "/"
-                return (bottle, canonical, driveCPrefix)
-            }
+            self.bottleDriveCPaths = foundBottles.map(Libraries.bottleDriveCPath)
 
-            var commonLibs: [URL] = []
-            var seenCommon = Set<String>()
+            var libraries: [URL] = []
             var declaredByBottle: [(bottle: URL, declaredPaths: Set<String>)] = []
             for bottle in foundBottles {
-                let vdf = bottle.appendingPathComponent("drive_c/Program Files (x86)/Steam/config/libraryfolders.vdf")
-                guard let text = try? String(contentsOf: vdf, encoding: .utf8) else { continue }
-                let hasDinput = fm.fileExists(atPath: bottle.appendingPathComponent("drive_c/windows/system32/dinput8.dll").path)
-                var declared = Set<String>()
-                for p in Libraries.paths(in: text) {
-                    guard let mac = Libraries.translate(p, inBottle: bottle) else { continue }
-                    let common = mac.appendingPathComponent("steamapps/common")
-                    if seenCommon.insert(common.standardizedFileURL.path.lowercased()).inserted {
-                        commonLibs.append(common)
-                    }
-                    if hasDinput {
-                        declared.insert(mac.path.lowercased())
-                    }
-                }
-                if hasDinput {
-                    declaredByBottle.append((bottle, declared))
+                guard let declared = Libraries.steamLibraries(in: bottle) else { continue }
+                libraries += declared
+                if Libraries.hasDinput(in: bottle) {
+                    declaredByBottle.append((bottle, Set(declared.map { $0.path.lowercased() })))
                 }
             }
-            self.bottleCommonLibraries = commonLibs
+            self.bottleCommonLibraries = Libraries.commonFolders(for: libraries)
             self.bottleDeclaredLibraries = declaredByBottle
 
             let native = Libraries.nativeSteamLibraries()
@@ -406,16 +381,10 @@ enum Libraries {
         func appID(forFolderName folderName: String, inSteamApps steamapps: URL) -> String? {
             let key = steamapps.path
             if manifestCache[key] == nil {
-                let fm = FileManager.default
                 var map: [String: String] = [:]
-                let manifests = ((try? fm.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? [])
-                    .filter { $0.lastPathComponent.hasPrefix("appmanifest_") && $0.pathExtension == "acf" }
-                for m in manifests {
-                    guard let text = try? String(contentsOf: m, encoding: .utf8),
-                          let dir = KeyValueParser.firstValue(forKey: "installdir", in: text),
-                          map[dir] == nil else { continue }
-                    let appid = m.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "appmanifest_", with: "")
-                    map[dir] = appid
+                for manifest in Libraries.steamManifests(in: steamapps) {
+                    guard let entry = Libraries.manifestFolder(manifest), map[entry.folder] == nil else { continue }
+                    map[entry.folder] = entry.appid
                 }
                 manifestCache[key] = map
             }
@@ -454,19 +423,23 @@ enum Libraries {
     /// The steamapps/common of the Steam inside each CrossOver bottle, wherever its
     /// libraries are.
     static func bottleLibraries() -> [URL] {
-        var found: [URL] = []
+        commonFolders(for: bottles().flatMap { steamLibraries(in: $0) ?? [] })
+    }
+
+    private static func commonFolders(for libraries: [URL]) -> [URL] {
         var seen = Set<String>()
-        for bottle in bottles() {
-            let vdf = bottle.appendingPathComponent(
-                "drive_c/Program Files (x86)/Steam/config/libraryfolders.vdf")
-            guard let text = try? String(contentsOf: vdf, encoding: .utf8) else { continue }
-            for p in paths(in: text) {
-                guard let mac = translate(p, inBottle: bottle) else { continue }
-                let common = mac.appendingPathComponent("steamapps/common")
-                if seen.insert(common.standardizedFileURL.path.lowercased()).inserted { found.append(common) }
-            }
-        }
-        return found
+        return libraries.map { $0.appendingPathComponent("steamapps/common") }
+            .filter { seen.insert($0.standardizedFileURL.path.lowercased()).inserted }
+    }
+
+    private static func steamLibraries(in bottle: URL) -> [URL]? {
+        let vdf = bottle.appendingPathComponent("drive_c/Program Files (x86)/Steam/config/libraryfolders.vdf")
+        guard let text = try? String(contentsOf: vdf, encoding: .utf8) else { return nil }
+        return paths(in: text).compactMap { translate($0, inBottle: bottle) }
+    }
+
+    private static func hasDinput(in bottle: URL) -> Bool {
+        FileManager.default.fileExists(atPath: bottle.appendingPathComponent("drive_c/windows/system32/dinput8.dll").path)
     }
 
     /// CrossOver's preference, default root and roots configured by installed copies.
@@ -514,9 +487,10 @@ enum Libraries {
     }
 
     /// Actual bottles beneath all configured roots.
-    static func bottles() -> [URL] {
+    static func bottles() -> [URL] { bottles(in: bottleRoots()) }
+
+    private static func bottles(in roots: [URL]) -> [URL] {
         let fm = FileManager.default
-        let roots = bottleRoots()
         var out: [URL] = []
         var seen = Set<String>()
         for root in roots {
@@ -547,60 +521,57 @@ enum Libraries {
         return (rest.isEmpty ? base : base.appendingPathComponent(rest)).standardizedFileURL
     }
 
+    private static func bottleDriveCPath(_ bottle: URL) -> (canonicalBottle: URL, driveCPrefix: String) {
+        (bottle.resolvingSymlinksInPath(), bottle.appendingPathComponent("drive_c").resolvingSymlinksInPath().path + "/")
+    }
+
+    fileprivate static func steamManifests(in steamapps: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("appmanifest_") && $0.pathExtension == "acf" }
+    }
+
+    private static func manifestFolder(_ url: URL) -> (folder: String, appid: String)? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let folder = KeyValueParser.firstValue(forKey: "installdir", in: text) else { return nil }
+        let appid = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "appmanifest_", with: "")
+        return (folder, appid)
+    }
+
     /// The places a game's registry keys could go.
     static func prefixes(for folder: URL, context: ScanContext? = nil) -> [Prefix] {
-        let fm = FileManager.default
         let resolvedFolderPath = folder.resolvingSymlinksInPath().path
-        var out: [Prefix] = []
-        if let context {
-            for entry in context.bottleDriveCPaths where resolvedFolderPath.hasPrefix(entry.driveCPrefix) {
-                out.append(Prefix(kind: .bottle, path: entry.canonicalBottle))
-            }
-        } else {
-            for bottle in bottles() where resolvedFolderPath.hasPrefix(bottle.appendingPathComponent("drive_c").resolvingSymlinksInPath().path + "/") {
-                out.append(Prefix(kind: .bottle, path: bottle.resolvingSymlinksInPath()))
-            }
-        }
+        let foundBottles = context?.bottles ?? bottles()
+        let driveCPaths = context?.bottleDriveCPaths ?? foundBottles.map(bottleDriveCPath)
+        var out = driveCPaths.filter { resolvedFolderPath.hasPrefix($0.driveCPrefix) }
+            .map { Prefix(kind: .bottle, path: $0.canonicalBottle) }
+
         let common = folder.deletingLastPathComponent()
         let steamapps = common.deletingLastPathComponent()
         if common.lastPathComponent == "common", steamapps.lastPathComponent == "steamapps" {
+            let folderName = folder.lastPathComponent
             let appid: String?
             if let context {
-                appid = context.appID(forFolderName: folder.lastPathComponent, inSteamApps: steamapps)
+                appid = context.appID(forFolderName: folderName, inSteamApps: steamapps)
             } else {
-                let manifests = ((try? fm.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? [])
-                    .filter { $0.lastPathComponent.hasPrefix("appmanifest_") && $0.pathExtension == "acf" }
-                var foundID: String?
-                for m in manifests {
-                    guard let text = try? String(contentsOf: m, encoding: .utf8),
-                          KeyValueParser.firstValue(forKey: "installdir", in: text) == folder.lastPathComponent else { continue }
-                    foundID = m.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "appmanifest_", with: "")
-                    break
-                }
-                appid = foundID
+                appid = steamManifests(in: steamapps).lazy.compactMap(manifestFolder)
+                    .first { $0.folder == folderName }?.appid
             }
             if let appid {
                 let pfx = steamapps.appendingPathComponent("compatdata/\(appid)/pfx")
-                if fm.fileExists(atPath: pfx.appendingPathComponent("user.reg").path) {
+                if FileManager.default.fileExists(atPath: pfx.appendingPathComponent("user.reg").path) {
                     out.append(Prefix(kind: .steamPlay, path: pfx))
                 }
             }
             let library = steamapps.deletingLastPathComponent().standardizedFileURL.path.lowercased()
+            let declaringBottles: [URL]
             if let context {
-                for entry in context.bottleDeclaredLibraries where entry.declaredPaths.contains(library) {
-                    out.append(Prefix(kind: .bottle, path: entry.bottle))
-                }
+                declaringBottles = context.bottleDeclaredLibraries.filter { $0.declaredPaths.contains(library) }.map(\.bottle)
             } else {
-                for bottle in bottles() {
-                    let vdf = bottle.appendingPathComponent(
-                        "drive_c/Program Files (x86)/Steam/config/libraryfolders.vdf")
-                    guard let text = try? String(contentsOf: vdf, encoding: .utf8),
-                          fm.fileExists(atPath: bottle.appendingPathComponent("drive_c/windows/system32/dinput8.dll").path)
-                    else { continue }
-                    let declared = paths(in: text).compactMap { translate($0, inBottle: bottle)?.path.lowercased() }
-                    if declared.contains(library) { out.append(Prefix(kind: .bottle, path: bottle)) }
+                declaringBottles = foundBottles.filter {
+                    hasDinput(in: $0) && steamLibraries(in: $0)?.contains { $0.path.lowercased() == library } == true
                 }
             }
+            out += declaringBottles.map { Prefix(kind: .bottle, path: $0) }
         }
         var seen = Set<String>()
         return out.filter { seen.insert($0.path.resolvingSymlinksInPath().path).inserted }
@@ -743,8 +714,7 @@ enum ProbeGames {
         var seen = Set<String>()
         for common in Libraries.all(extra: extra, context: context) {
             let steamapps = common.deletingLastPathComponent()
-            for file in (try? fm.contentsOfDirectory(at: steamapps, includingPropertiesForKeys: nil)) ?? []
-            where file.lastPathComponent.hasPrefix("appmanifest_") && file.pathExtension == "acf" {
+            for file in Libraries.steamManifests(in: steamapps) {
                 guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
                 let fields = SteamGames.manifest(text)
                 guard let appid = fields["appid"], let name = fields["name"], let dir = fields["installdir"], !dir.isEmpty,
