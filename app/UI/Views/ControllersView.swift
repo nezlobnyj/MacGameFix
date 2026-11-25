@@ -478,20 +478,19 @@ struct PadGameSheet: View {
     private var base: PadOptions { model.pad.base(game.appid, presets: model.padPresets) }
     private var effective: PadOptions { own.over(base) }
 
-    private func flag(_ key: WritableKeyPath<PadOptions, Bool?>) -> Binding<Bool> {
-        Binding(get: { effective[keyPath: key] ?? false },
-                set: { v in model.setPadGame(game) { $0[keyPath: key] = v == (base[keyPath: key] ?? false) ? nil : v } })
+    private func option<Value: Equatable>(_ key: WritableKeyPath<PadOptions, Value?>, fallback: Value) -> Binding<Value> {
+        Binding(get: { effective[keyPath: key] ?? fallback }, set: { value in
+            model.setPadGame(game) { options in
+                options[keyPath: key] = value == (base[keyPath: key] ?? fallback) ? nil : value
+            }
+        })
     }
 
-    private func gain(_ key: WritableKeyPath<PadOptions, Double?>) -> Binding<Double> {
-        Binding(get: { effective[keyPath: key] ?? 1 },
-                set: { v in model.setPadGame(game) { $0[keyPath: key] = v == (base[keyPath: key] ?? 1) ? nil : v } })
-    }
+    private func flag(_ key: WritableKeyPath<PadOptions, Bool?>) -> Binding<Bool> { option(key, fallback: false) }
 
-    private func trigger(_ key: WritableKeyPath<PadOptions, String?>) -> Binding<String> {
-        Binding(get: { effective[keyPath: key] ?? "off" },
-                set: { v in model.setPadGame(game) { $0[keyPath: key] = v == (base[keyPath: key] ?? "off") ? nil : v } })
-    }
+    private func gain(_ key: WritableKeyPath<PadOptions, Double?>) -> Binding<Double> { option(key, fallback: 1) }
+
+    private func trigger(_ key: WritableKeyPath<PadOptions, String?>) -> Binding<String> { option(key, fallback: "off") }
 
     private func isOwn(_ key: PartialKeyPath<PadOptions>) -> Bool {
         switch own[keyPath: key] {

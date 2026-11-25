@@ -190,14 +190,17 @@ extension PadOptions {
         case hapticsGainCable, edgeHapticsGainCable, hapticsGainBluetooth, edgeHapticsGainBluetooth
         case xinput, rumbleHaptics, triggerR2, triggerL2, triggerR2WithL2, triggerL2WithR2
         case triggerR2Replace, triggerL2Replace
-        case xinputRumble
-        case hapticsGain, edgeHapticsGain
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case xinputRumble, hapticsGain, edgeHapticsGain
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let gain = try c.decodeIfPresent(Double.self, forKey: .hapticsGain)
-        let edgeGain = try c.decodeIfPresent(Double.self, forKey: .edgeHapticsGain)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        let gain = try legacy.decodeIfPresent(Double.self, forKey: .hapticsGain)
+        let edgeGain = try legacy.decodeIfPresent(Double.self, forKey: .edgeHapticsGain)
         self.init(bluetoothAsCable: try c.decodeIfPresent(Bool.self, forKey: .bluetoothAsCable),
                   fullMotorPower: try c.decodeIfPresent(Bool.self, forKey: .fullMotorPower),
                   edgeAsDualSense: try c.decodeIfPresent(Bool.self, forKey: .edgeAsDualSense),
@@ -209,7 +212,7 @@ extension PadOptions {
                   edgeHapticsGainBluetooth: try c.decodeIfPresent(Double.self, forKey: .edgeHapticsGainBluetooth)
                       ?? edgeGain,
                   xinput: try c.decodeIfPresent(String.self, forKey: .xinput)
-                      ?? (try c.decodeIfPresent(Bool.self, forKey: .xinputRumble)).map { $0 ? "rumble" : "off" },
+                      ?? (try legacy.decodeIfPresent(Bool.self, forKey: .xinputRumble)).map { $0 ? "rumble" : "off" },
                   rumbleHaptics: try c.decodeIfPresent(Bool.self, forKey: .rumbleHaptics),
                   triggerR2: try c.decodeIfPresent(String.self, forKey: .triggerR2),
                   triggerL2: try c.decodeIfPresent(String.self, forKey: .triggerL2),
@@ -217,27 +220,6 @@ extension PadOptions {
                   triggerL2WithR2: try c.decodeIfPresent(String.self, forKey: .triggerL2WithR2),
                   triggerR2Replace: try c.decodeIfPresent(Bool.self, forKey: .triggerR2Replace),
                   triggerL2Replace: try c.decodeIfPresent(Bool.self, forKey: .triggerL2Replace))
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeIfPresent(bluetoothAsCable, forKey: .bluetoothAsCable)
-        try c.encodeIfPresent(fullMotorPower, forKey: .fullMotorPower)
-        try c.encodeIfPresent(edgeAsDualSense, forKey: .edgeAsDualSense)
-        try c.encodeIfPresent(asDualShock4, forKey: .asDualShock4)
-        try c.encodeIfPresent(ds4XInputRumble, forKey: .ds4XInputRumble)
-        try c.encodeIfPresent(hapticsGainCable, forKey: .hapticsGainCable)
-        try c.encodeIfPresent(edgeHapticsGainCable, forKey: .edgeHapticsGainCable)
-        try c.encodeIfPresent(hapticsGainBluetooth, forKey: .hapticsGainBluetooth)
-        try c.encodeIfPresent(edgeHapticsGainBluetooth, forKey: .edgeHapticsGainBluetooth)
-        try c.encodeIfPresent(xinput, forKey: .xinput)
-        try c.encodeIfPresent(rumbleHaptics, forKey: .rumbleHaptics)
-        try c.encodeIfPresent(triggerR2, forKey: .triggerR2)
-        try c.encodeIfPresent(triggerL2, forKey: .triggerL2)
-        try c.encodeIfPresent(triggerR2WithL2, forKey: .triggerR2WithL2)
-        try c.encodeIfPresent(triggerL2WithR2, forKey: .triggerL2WithR2)
-        try c.encodeIfPresent(triggerR2Replace, forKey: .triggerR2Replace)
-        try c.encodeIfPresent(triggerL2Replace, forKey: .triggerL2Replace)
     }
 }
 
@@ -458,6 +440,10 @@ struct PadStore: Codable, Equatable {
         if lstat(PadStore.file.path, &st) == 0 || errno != ENOENT {
             _ = try PadStore.loadUnlocked()
         }
+        try writeUnlocked()
+    }
+
+    private func writeUnlocked() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(self)
@@ -470,29 +456,24 @@ struct PadStore: Codable, Equatable {
         }
     }
 
+    private static func updateUnlocked(_ mutate: (inout PadStore) throws -> Void) throws -> PadStore {
+        var current = try loadUnlocked()
+        try mutate(&current)
+        try current.writeUnlocked()
+        return current
+    }
+
     @discardableResult
     static func update(_ mutate: (inout PadStore) throws -> Void) throws -> PadStore {
         try FileLock.withExclusiveLock(for: file) {
-            var current = try loadUnlocked()
-            try mutate(&current)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(current)
-            try FileLock.atomicWrite(data, to: file)
-            return current
+            try updateUnlocked(mutate)
         }
     }
 
     @discardableResult
     static func updateAsync(_ mutate: @Sendable @escaping (inout PadStore) throws -> Void) async throws -> PadStore {
         try await FileLock.withExclusiveLockAsync(for: file) {
-            var current = try loadUnlocked()
-            try mutate(&current)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(current)
-            try FileLock.atomicWrite(data, to: file)
-            return current
+            try updateUnlocked(mutate)
         }
     }
 
@@ -523,20 +504,17 @@ struct PadStore: Codable, Equatable {
             updates.append((game.appid, game.name, answer))
         }
         guard !updates.isEmpty else { return false }
-        for item in updates {
-            var entry = games[item.appid] ?? PadGame(name: item.name)
-            if item.answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = item.answer == .yes }
-            games[item.appid] = entry
+        let pending = updates
+        let applyAnswers: @Sendable (inout PadStore) -> Void = { store in
+            for item in pending {
+                var entry = store.games[item.appid] ?? PadGame(name: item.name)
+                if item.answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = item.answer == .yes }
+                store.games[item.appid] = entry
+            }
         }
+        applyAnswers(&self)
         if PadStore.exists {
-            let pending = updates
-            guard let merged = try? await PadStore.updateAsync({ current in
-                for item in pending {
-                    var entry = current.games[item.appid] ?? PadGame(name: item.name)
-                    if item.answer == .unknownApp { entry.storeUnknown = true } else { entry.dualSense = item.answer == .yes }
-                    current.games[item.appid] = entry
-                }
-            }) else { return false }
+            guard let merged = try? await PadStore.updateAsync(applyAnswers) else { return false }
             self = merged
         }
         return true

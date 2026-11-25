@@ -81,7 +81,8 @@ final class TestPad {
     let edge: Bool
     let location: UInt32
     private var sequence: UInt8 = 0
-    private var closed = false
+    private var writeError: IOReturn?
+    var outputError: IOReturn? { TestPad.onQueue { writeError } }
     private static let queueKey = DispatchSpecificKey<Void>()
     static let queue: DispatchQueue = {
         let q = DispatchQueue(label: "pad-haptics", qos: .userInteractive)
@@ -89,11 +90,11 @@ final class TestPad {
         return q
     }()
 
-    static func onQueue(_ work: () -> Void) {
+    static func onQueue<T>(_ work: () -> T) -> T {
         if DispatchQueue.getSpecific(key: queueKey) != nil {
-            work()
+            return work()
         } else {
-            queue.sync(execute: work)
+            return queue.sync(execute: work)
         }
     }
 
@@ -119,8 +120,7 @@ final class TestPad {
 
     deinit {
         let device = self.device
-        TestPad.onQueue {
-            closed = true
+        _ = TestPad.onQueue {
             IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         }
     }
@@ -143,13 +143,13 @@ final class TestPad {
     }
 
     private func send(_ report: [UInt8]) {
-        guard !closed else { return }
         var report = report
         if bluetooth {
             let crc = TestPad.crc32(seed: 0xa2, report[0..<(report.count - 4)])
             for i in 0..<4 { report[report.count - 4 + i] = UInt8((crc >> (8 * UInt32(i))) & 0xff) }
         }
-        IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(report[0]), report, report.count)
+        let result = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(report[0]), report, report.count)
+        if result != kIOReturnSuccess { writeError = result }
     }
 
     /// The pad's output: the 47 bytes after the USB report id, as report 0x02
@@ -197,11 +197,11 @@ final class TestPad {
         }
     }
 
-    static func connected() -> [TestPad] {
+    static func firstConnected() -> TestPad? {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: 0x054c] as CFDictionary)
-        guard let set = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return [] }
-        return set.compactMap(TestPad.init)
+        guard let set = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return nil }
+        return set.lazy.compactMap(TestPad.init).first
     }
 }
 
@@ -256,7 +256,7 @@ final class PadTester: ObservableObject {
 
     func start(_ kind: Kind, with options: PadOptions) {
         stop()
-        guard let pad = TestPad.connected().first else {
+        guard let pad = TestPad.firstConnected() else {
             status = "No DualSense or DualSense Edge is connected."
             return
         }
@@ -273,9 +273,11 @@ final class PadTester: ObservableObject {
             self.pad = nil
             return
         }
-        clock = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let clock = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        self.clock = clock
+        RunLoop.main.add(clock, forMode: .common)
     }
 
     func stop() {
@@ -309,6 +311,11 @@ final class PadTester: ObservableObject {
     }
 
     private func tick() {
+        if let error = pad?.outputError {
+            stop()
+            status = "The controller rejected the output report (\(error))."
+            return
+        }
         remaining = max(0, PadTester.seconds - Int(Date().timeIntervalSince(started)))
         if remaining == 0 { stop() } else { status = statusLine() }
     }
@@ -373,12 +380,22 @@ final class PadTester: ObservableObject {
             return
         }
         let engine = AVAudioEngine()
-        guard let unit = engine.outputNode.audioUnit else { return }
         var id = device
-        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
-                             UInt32(MemoryLayout<AudioDeviceID>.size))
-        let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate > 0 ? engine.outputNode.outputFormat(forBus: 0).sampleRate : 48000
-        guard let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4) else { return }
+        guard let unit = engine.outputNode.audioUnit,
+              AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                   &id, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr,
+              let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4) else {
+            status = "Could not open the controller’s audio output."
+            running = nil
+            return
+        }
+        let output = engine.outputNode.outputFormat(forBus: 0)
+        guard output.channelCount >= 4, output.sampleRate > 0 else {
+            status = "The controller’s four-channel haptics output is unavailable."
+            running = nil
+            return
+        }
+        let rate = output.sampleRate
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
         var frame = 0
         let source = AVAudioSourceNode(format: format) { _, _, count, buffers -> OSStatus in

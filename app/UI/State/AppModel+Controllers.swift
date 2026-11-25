@@ -17,7 +17,7 @@ extension Model {
 
     func scanPad() { scan() }
 
-    func updatePadGames(_ games: [InstalledGame], bottles: [URL]? = nil) async {
+    func updatePadGames(_ games: [InstalledGame], bottles: [URL]) async {
         padGames = games
         let nameLookup = Dictionary(games.map { ($0.appid, $0.name) }, uniquingKeysWith: { a, _ in a })
         var store: PadStore
@@ -36,13 +36,7 @@ extension Model {
             return
         }
         pad = store
-        let resolvedBottles: [URL]
-        if let bottles {
-            resolvedBottles = bottles
-        } else {
-            resolvedBottles = await Task.detached { Libraries.bottles() }.value
-        }
-        localProfileNotes = await LocalBottleProfiles.syncAsync(store: store, games: games, bottles: resolvedBottles)
+        localProfileNotes = await LocalBottleProfiles.syncAsync(store: store, games: games, bottles: bottles)
         if padAvailable, await store.learnStore(games) {
             store.writeConfig(presets: padPresets)
             pad = store
@@ -66,21 +60,24 @@ extension Model {
     }
 
     func setPadGame(_ game: InstalledGame, _ change: (inout PadOptions) -> Void) {
+        updatePadGame(game) { change(&$0.options) }
+    }
+
+    func setPadDiagnose(_ game: InstalledGame, _ on: Bool) {
+        updatePadGame(game) { $0.diagnose = on }
+    }
+
+    private func updatePadGame(_ game: InstalledGame, _ change: (inout PadGame) -> Void) {
         setPad { store in
             var entry = store.games[game.appid] ?? PadGame(name: game.name)
             entry.name = game.name
-            change(&entry.options)
+            change(&entry)
             store.games[game.appid] = entry.isEmpty ? nil : entry
         }
     }
 
-    func setPadDiagnose(_ game: InstalledGame, _ on: Bool) {
-        setPad { store in
-            var entry = store.games[game.appid] ?? PadGame(name: game.name)
-            entry.name = game.name
-            entry.diagnose = on
-            store.games[game.appid] = entry.isEmpty ? nil : entry
-        }
+    private var padForReport: PadStore {
+        (PadStore.exists ? try? PadStore.load() : nil) ?? pad
     }
 
     func padReport(_ game: InstalledGame) {
@@ -94,7 +91,7 @@ extension Model {
 
     func padShare(_ game: InstalledGame) {
         guard savePadReport(game, as: "MacGameFix settings") else { return }
-        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
+        let store = padForReport
         if let link = store.shareIssue(appid: game.appid, name: game.name, presets: padPresets) {
             NSWorkspace.shared.open(link)
         }
@@ -102,7 +99,7 @@ extension Model {
 
     func padVibrates(_ game: InstalledGame) {
         guard savePadReport(game, as: "MacGameFix vibration report") else { return }
-        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
+        let store = padForReport
         let presets = padPresets, extra = LocalGames.folders
         let log = (try? String(contentsOf: PadStore.log, encoding: .utf8)) ?? ""
         Task {
@@ -117,7 +114,7 @@ extension Model {
     }
 
     func savePadReport(_ game: InstalledGame, as kind: String) -> Bool {
-        let store = (PadStore.exists ? try? PadStore.load() : nil) ?? pad
+        let store = padForReport
         let text = store.report(appid: game.appid, name: game.name, presets: padPresets,
                                 engines: engineRows.map { ("\($0.target.name) — \($0.part.short)", $0.target.build, engineStateLine($0)) })
         return saveReport(text, as: kind, for: game.name)
