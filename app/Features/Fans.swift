@@ -159,25 +159,32 @@ enum Fans {
         return error
     }
 
-    /// The row "Fans at full speed" in NotProton's panel, for the games started through it.
+    /// The row "Max fan speed" in NotProton's panel, for the games started through it.
     /// Only where NotProton is; taken away with the helper.
-    static func stageNotProtonRow(_ on: Bool) {
+    @discardableResult
+    static func stageNotProtonRow(_ on: Bool) -> Bool {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: Engine.notproton.path) else { return }
-        guard on else { try? fm.removeItem(at: notProtonRow); return }
+        guard fm.fileExists(atPath: Engine.notproton.path) else { return false }
+        guard on else { try? fm.removeItem(at: notProtonRow); return false }
         let row = """
-        [MGF_FANS]
-        label = Fans at full speed
-        description = Ramps the Mac's fans to maximum over 10 seconds while the game executable runs, then restores automatic control (MacGameFix)
+        [NOTPROTON_MGF_FANS]
+        label = Max fan speed (MacGameFix)
+        group = MacGameFix / Performance
+        description = Ramps the Mac's fans to maximum while this game runs, then restores automatic control
         section = dev
-        on = max
+        on = 1
         requires = /Library/PrivilegedHelperTools/\(label)
 
         """
         try? fm.createDirectory(at: notProtonRow.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if (try? String(contentsOf: notProtonRow, encoding: .utf8)) != row {
-            try? row.write(to: notProtonRow, atomically: true, encoding: .utf8)
-        }
+        guard (try? String(contentsOf: notProtonRow, encoding: .utf8)) != row else { return false }
+        return (try? row.write(to: notProtonRow, atomically: true, encoding: .utf8)) != nil
+    }
+
+    @discardableResult
+    static func keepNotProtonRow() -> String? {
+        guard state() != .absent, stageNotProtonRow(true) else { return nil }
+        return "fans row: written"
     }
 
     /// Read only the log tail, including when the visible Improvements tab polls.

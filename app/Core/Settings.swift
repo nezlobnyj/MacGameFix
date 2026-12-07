@@ -95,6 +95,11 @@ struct AutoSettings: Codable {
     /// CrossOver's games run from a bundle that says it is a game (GameMode.swift).
     var gameMode = false
     var suppressAWDL = false
+    /// Suppress AWDL automatically whenever a non-excluded CrossOver/NotProton game process runs
+    /// (in addition to macOS Game Mode), restoring AWDL immediately when the game exits.
+    var awdlOnGameProcess = true
+    /// Lowercased executable names (or canonical paths) excluded from process-based AWDL suppression.
+    var awdlExcludedGames: [String] = []
     /// Games also lists the fixes still being tested: games.json's "testing" table.
     var testingFixes = false
     /// Each NotProton game's compiled shaders are kept whole (ShaderCache.swift).
@@ -135,6 +140,8 @@ struct AutoSettings: Codable {
         batteryIcon = try c.decodeOrDefault(.batteryIcon, batteryIcon)
         gameMode = try c.decodeOrDefault(.gameMode, gameMode)
         suppressAWDL = try c.decodeOrDefault(.suppressAWDL, suppressAWDL)
+        awdlOnGameProcess = try c.decodeOrDefault(.awdlOnGameProcess, awdlOnGameProcess)
+        awdlExcludedGames = try c.decodeOrDefault(.awdlExcludedGames, awdlExcludedGames)
         testingFixes = try c.decodeOrDefault(.testingFixes, testingFixes)
         shaderCache = try c.decodeOrDefault(.shaderCache, shaderCache)
         backgroundLimit = try c.decodeOrDefault(.backgroundLimit, backgroundLimit)

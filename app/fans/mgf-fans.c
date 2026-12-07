@@ -235,8 +235,11 @@ static int asked_in_log(const char *path, const char *exe) {
   for (char *line = tail; line && *line; ) {
     char *nl = strchr(line, '\n'); if (nl) *nl = 0;
     if (strstr(line, "handed to /bin/sh -c:") && strstr(line, "waitforexitandrun") && strstr(line, exe)) {
-      char *m = strstr(line, "MGF_FANS=max");
-      asked = m && (m[12] == ' ' || m[12] == 0) && (m == line || m[-1] == ' ');
+      char *m1 = strstr(line, "MGF_FANS=max");
+      int ok1 = m1 && (m1[12] == ' ' || m1[12] == 0) && (m1 == line || m1[-1] == ' ');
+      char *m2 = strstr(line, "NOTPROTON_MGF_FANS=1");
+      int ok2 = m2 && (m2[20] == ' ' || m2[20] == 0) && (m2 == line || m2[-1] == ' ');
+      asked = ok1 || ok2;
     }
     line = nl ? nl + 1 : NULL;
   }

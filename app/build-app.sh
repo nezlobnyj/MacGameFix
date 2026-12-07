@@ -52,13 +52,11 @@ APP="$HERE/MacGameFix.app"
 MACOS="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 CACHE="${TMPDIR:-/tmp}/mgf-swift-cache"
-VERSION="1.6.7"
+VERSION="2.0.0"
 PRERELEASE_TAG=""
-# The oldest app that can use the catalog this build writes: the first with a
-# catalog it can take from a release.
-CATALOG_MIN_APP="1.6.1"
-# The Wine modules' catalog came with 1.5.0.
-MODULES_MIN_APP="1.6.1"
+CATALOG_MIN_APP="2.0.0"
+MODULES_MIN_APP="2.0.0"
+BUNDLE_ID="${MACGAMEFIX_BUNDLE_ID:-io.github.macgamefix.local}"
 # The private half of the key whose public half Automation.swift carries. It
 # never enters the repository; without it the build writes no release catalog.
 SIGNING_KEY="${MACGAMEFIX_SIGNING_KEY:-$HOME/.config/macgamefix/catalog-signing.key}"
@@ -119,6 +117,9 @@ for script in sorted((root / "fixes").glob("install-*.sh")):
     # registry values alone (MGVF-IN-PREFIX: registry) rather than DLLs as well.
     needs = re.search(r"^# MGVF-NEEDS: (.*)$", text, re.M)
     in_prefix = re.search(r"^# MGVF-IN-PREFIX: (\S+)", text, re.M)
+    ways = re.search(r"^# MGVF-WAYS: (.*)$", text, re.M)
+    way_first = re.search(r"^# MGVF-WAY-FIRST: (\S+)$", text, re.M)
+    only = re.search(r"^# MGVF-ONLY: (\S+)$", text, re.M)
     # Special instructions the user needs (MGVF-INSTRUCTIONS: <file> in fixes/): their
     # Markdown goes into games.json, and the app shows it from the game's row.
     instructions = re.search(r"^# MGVF-INSTRUCTIONS: (\S+)$", text, re.M)
@@ -158,6 +159,10 @@ for script in sorted((root / "fixes").glob("install-*.sh")):
             "logs": logs.group(1).split() if logs else [],
             "improvements": needs.group(1).split() if needs else [],
             "inPrefixWhat": in_prefix.group(1) if in_prefix else "",
+            **({"ways": ways.group(1).split()} if ways else {}),
+            **({"wayFirst": way_first.group(1)} if way_first else {}),
+            **({"only": only.group(1)} if only else {}),
+            **({"rows": True} if ("notproton-plugins.sh" in text or "steam-launch-options.pl" in text) else {}),
             "carrierDir": carrier,
             "script": script.name,
             # folder, prefix or app: the app then says where the fix goes.
@@ -211,6 +216,16 @@ for s in "${SCRIPTS[@]}"; do
   while IFS= read -r want; do PAYLOAD+=("$want"); done < <(
     grep -oE '\$HERE/[A-Za-z0-9._-]+' "$ROOT/fixes/$s" | sed 's|\$HERE/||' | sort -u)
 done
+PAYLOAD+=("notproton-every-game.sh")
+PAYLOAD+=("notproton-rows.json" "steam-launch-options.pl")
+PAYLOAD+=("native-installers.json")
+PAYLOAD+=("notproton-versions.json")
+PAYLOAD+=("d3dmetal-freeze.dylib" "d3dmetal-notifier.dylib" "tcp-noopt.dylib" "mgf-shaders.dylib" "mgf-controls.dylib")
+PAYLOAD+=("mgf-winedevice-fex.exe")
+PAYLOAD+=("controls-checked.json")
+echo "==> DualSense controls' checks"
+bash "$ROOT/fixes/check-controls-runners.sh" --verify 2>&1 | sed 's/^/    /' || true
+PAYLOAD+=("libgstopus.dylib" "libgstvpx.dylib" "gst-codecs-LICENCES.md")
 PAYLOAD=($(printf '%s\n' "${PAYLOAD[@]}" | sort -u))
 
 missing=0
@@ -285,11 +300,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>MacGameFixPrereleaseTag</key><string>$PRERELEASE_TAG</string>
   <key>MacGameFixUpdatesBase</key><string>$UPDATES_BASE</string>
   <key>MacGameFixUpdatesSecret</key><string>$UPDATES_SECRET</string>
+  <key>MacGameFixRowsSchemaVersion</key><integer>1</integer>
   <key>CFBundleName</key><string>MacGameFix</string>
   <key>CFBundleDisplayName</key><string>MacGameFix</string>
-  <key>CFBundleIdentifier</key><string>io.github.macgamefix</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>MacGameFixGamesReportSchemaVersion</key><integer>1</integer>
   <key>CFBundleExecutable</key><string>MacGameFix</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -326,7 +343,7 @@ echo "==> bundling ${#PAYLOAD[@]} files"
 for f in "${PAYLOAD[@]}"; do
   cp -a "$ROOT/fixes/$f" "$RES/$f"
 done
-for s in "${SCRIPTS[@]}"; do chmod +x "$RES/$s"; done
+for s in "${SCRIPTS[@]}" notproton-every-game.sh; do chmod +x "$RES/$s"; done
 cp "$STAGE/games.json" "$RES/games.json"
 # The Controllers tab's presets: options measured per title.
 python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$HERE/pad-presets.json" || { echo "pad-presets.json is not valid JSON"; exit 1; }

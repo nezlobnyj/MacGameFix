@@ -346,7 +346,7 @@ enum Entry {
             .first(where: { $0.processIdentifier != me }) else { return }
         if openWindow {
             DistributedNotificationCenter.default().postNotificationName(
-                Notification.Name("io.github.macgamefix.open-window"),
+                Notification.Name("\(bid).open-window"),
                 object: nil,
                 userInfo: ["review": review],
                 deliverImmediately: true

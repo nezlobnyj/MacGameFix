@@ -634,6 +634,25 @@ enum CoreUtilitiesTests {
         let entry = LibraryEntry(profile: InstalledGame(appid: "9000000000000000001", name: "Test"), folder: folder)
         precondition(entry.id == "9000000000000000001|" + folder.canonicalPath)
 
+        // 8. AWDL process-based suppression (ignores idle Steam & Wine daemons, respects exclusions)
+        let idleSnapshot = """
+        /Applications/Steam.app/Contents/MacOS/steam_osx
+        /Users/me/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/Frameworks/steamwebhelper
+        /Users/me/Library/Application Support/notproton/runners/crossover-27/CrossOver/bin/wineserver
+        C:\\windows\\system32\\services.exe
+        """
+        precondition(AWDL.activeGameExecutable(excluded: [], processSnapshot: idleSnapshot) == nil,
+                     "Idle Steam and Wine daemons must not trigger AWDL suppression")
+        let activeSnapshot = idleSnapshot + "\n/Users/me/Library/Application Support/notproton/runners/crossover-27/CrossOver/bin/wine64-preloader C:\\Program Files\\Game\\CyberGame.exe\n"
+        precondition(AWDL.activeGameExecutable(excluded: [], processSnapshot: activeSnapshot) == "CyberGame.exe")
+        precondition(AWDL.activeGameExecutable(excluded: ["cybergame.exe"], processSnapshot: activeSnapshot) == nil)
+        let reqOn = AWDL.suppressionRequest(enabled: true, inGameModeOnly: true, onGameProcess: true,
+                                            excludedGames: [], processSnapshot: activeSnapshot) { .off }
+        precondition(reqOn.suppress && reqOn.reason.contains("CyberGame.exe"))
+        let reqOff = AWDL.suppressionRequest(enabled: true, inGameModeOnly: true, onGameProcess: true,
+                                             excludedGames: [], processSnapshot: idleSnapshot) { .off }
+        precondition(!reqOff.suppress)
+
         print("CoreUtilitiesTests passed.")
     }
 }

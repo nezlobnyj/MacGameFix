@@ -157,8 +157,8 @@ struct ContentView: View {
 
 @MainActor
 enum AppLifetime {
-    static let quitNotification = Notification.Name("io.github.macgamefix.quit-all")
-    static let openWindowNotification = Notification.Name("io.github.macgamefix.open-window")
+    static var quitNotification: Notification.Name { Notification.Name("\(Paths.bundleID).quit-all") }
+    static var openWindowNotification: Notification.Name { Notification.Name("\(Paths.bundleID).open-window") }
     static let instanceGeneration = UUID().uuidString
     static var quitting = false
     /// True during `AppUpdate.relaunch` so the exiting old window never broadcasts

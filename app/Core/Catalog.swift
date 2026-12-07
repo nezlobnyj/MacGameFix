@@ -25,6 +25,14 @@ struct Game: Decodable, Identifiable, Hashable {
     /// "registry" for a fix in the prefix that writes registry values alone; empty, or
     /// absent from older catalogs, for one that puts DLLs there too.
     let inPrefixWhat: String?
+    /// The ways the fix can go in ("folder", "plugin"); absent for single-way installers.
+    let ways: [String]?
+    /// Default way when neither is installed ("folder" or "plugin").
+    let wayFirst: String?
+    /// Non-nil ("notproton") for a fix restricted to NotProton.
+    let only: String?
+    /// True when the fix installs NotProton plugin rows or launch options.
+    let rows: Bool?
     let carrierDir: String
     let script: String
     let needsPrefix: Bool
@@ -63,6 +71,16 @@ struct Game: Decodable, Identifiable, Hashable {
     var byHand: String? = nil
 
     var id: String { name }
+
+    var hasRowWay: Bool { ways?.contains("plugin") == true }
+    var notProtonOnly: Bool { only == "notproton" }
+    var hasRows: Bool { rows == true }
+
+    func places(among found: [Prefix]) -> [Prefix] {
+        let kept = found.filter { $0.kind == .steamPlay }
+        if notProtonOnly { return kept }
+        return hasRows && !kept.isEmpty ? kept : found
+    }
 
     /// NINJA GAIDEN 3's: its DLLs and overrides go into the prefix, a CrossOver
     /// bottle or a Steam Play prefix, and nothing into the game folder.
@@ -230,6 +248,16 @@ struct Hit: Identifiable {
     /// Why, in the installer's words, when it says so on a "Why:" line: what a
     /// fix for a macOS game's app gives for a row it cannot install.
     var note: String?
+    /// "plugin" or "folder" when the installer supports multiple install ways.
+    var way: String?
+    var rowCan = false
+    var rowWhy: String?
+    var tool: String?
+    var offersRowWay: Bool {
+        guard game.hasRowWay else { return false }
+        if game.notNeededFrom.isEmpty { return true }
+        return tool?.hasPrefix("notproton-26") == true || way == "plugin"
+    }
     var selected = false
     /// What went wrong the last time this game's fix was installed or removed.
     var outcome: String?
@@ -834,6 +862,10 @@ enum Fixer {
         var state: FixState
         var build: String? = nil
         var note: String? = nil
+        var way: String? = nil
+        var rowCan = false
+        var rowWhy: String? = nil
+        var tool: String? = nil
     }
 
     static func look(_ game: Game, folder: URL, prefix: String?, catalog: URL) async -> Look {
@@ -871,7 +903,14 @@ enum Fixer {
             lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
         }
         let state = code == 0 ? lines.lazy.compactMap { installerStates[$0] }.first : nil
-        return Look(state: state ?? .noCarrier, build: after("Game build: "), note: after("Why: "))
+        var look = Look(state: state ?? .noCarrier, build: after("Game build: "), note: after("Why: "))
+        look.way = after("way: ")
+        look.tool = after("tool: ")
+        if let row = after("plugin: ") {
+            look.rowCan = row == "yes"
+            if row.hasPrefix("no: ") { look.rowWhy = String(row.dropFirst(4)) }
+        }
+        return look
     }
 
     /// Runs the game's installer on its folder, holding the lock the app and the

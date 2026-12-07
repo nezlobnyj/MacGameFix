@@ -45,6 +45,13 @@ extension Model {
         }
     }
 
+    func setAWDLOnGameProcess(_ on: Bool) {
+        mutateSettings({ $0.awdlOnGameProcess = on }) {
+            AWDL.refresh()
+            self.logEvent("AWDL auto-suppress while a game runs \(on ? "enabled" : "disabled").")
+        }
+    }
+
     func repairAWDL() {
         guard !busy else { return }
         busy = true
@@ -231,6 +238,39 @@ extension Model {
             if fsr4AvailableProfiles != caps.profiles { fsr4AvailableProfiles = caps.profiles }
             if let err = caps.assessment.error, fsr4Error.isEmpty {
                 fsr4Error = err
+            }
+            let s = settings
+            Task.detached(priority: .utility) {
+                FSR4.stageNotProtonRow(s.fsr4, root: caps.root, profile: s.fsr4Profile, sharpness: s.fsr4Sharpness, rcas: s.fsr4RCAS)
+            }
+        }
+    }
+
+    func checkFSR4Upstream() {
+        Task {
+            let status = await Task.detached(priority: .utility) { FSR4.checkUpstreamStatus() }.value
+            fsr4Upstream = status
+        }
+    }
+
+    func rebuildFSR4FromSource() {
+        guard !busy, !fsr4Rebuilding else { return }
+        fsr4Rebuilding = true
+        busy = true
+        fsr4Error = ""
+        logEvent("FSR 4: pulling upstream & rebuilding from source…")
+        Task {
+            let result = await Task.detached(priority: .utility) { FSR4.rebuildFromSource() }.value
+            fsr4Rebuilding = false
+            busy = false
+            if result.ok {
+                fsr4Line = result.message
+                logEvent("FSR 4: \(result.message)")
+                refreshFSR4Capabilities()
+                checkFSR4Upstream()
+            } else {
+                fsr4Error = result.message
+                logEvent("FSR 4 rebuild failed: \(result.message)")
             }
         }
     }

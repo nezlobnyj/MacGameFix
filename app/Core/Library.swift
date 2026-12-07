@@ -494,7 +494,7 @@ enum Libraries {
         var out: [URL] = []
         var seen = Set<String>()
         for root in roots {
-            for b in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            for b in (try? fm.contentsOfDirectory(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: nil)) ?? []
             where fm.fileExists(atPath: b.appendingPathComponent("drive_c").path) {
                 if seen.insert(b.standardizedFileURL.path).inserted { out.append(b) }
             }
@@ -609,7 +609,7 @@ extension Libraries {
                     guard seen.insert(key).inserted else { continue }
                     var h = Hit(game: g, folder: folder)
                     if g.needsPrefix {
-                        h.prefixes = prefixes(for: folder, context: ctx)
+                        h.prefixes = g.places(among: prefixes(for: folder, context: ctx))
                         h.chosen = Array(h.prefixes.prefix(1))
                     }
                     hits.append(h)
@@ -638,9 +638,10 @@ extension Libraries {
                 } else {
                     var hit = Hit(game: game, folder: root)
                     if game.needsPrefix {
-                        hit.prefixes = prefixes(for: root, context: ctx)
-                        if let known, !hit.prefixes.contains(known) { hit.prefixes.append(known) }
-                        hit.chosen = known.map { [$0] } ?? Array(hit.prefixes.prefix(1))
+                        var found = prefixes(for: root, context: ctx)
+                        if let known, !found.contains(known) { found.append(known) }
+                        hit.prefixes = game.places(among: found)
+                        hit.chosen = known.flatMap { hit.prefixes.contains($0) ? [$0] : nil } ?? Array(hit.prefixes.prefix(1))
                     }
                     hits.append(hit)
                 }

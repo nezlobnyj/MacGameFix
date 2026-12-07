@@ -29,21 +29,84 @@ enum AWDL {
     }
     static func refresh() { queue.async { reconcile() } }
 
+    /// Wine/Windows background processes that must never trigger AWDL suppression.
+    private static let ignoredGameExecutables: Set<String> = [
+        "wineserver", "wine64-preloader", "wine-preloader", "winedevice.exe",
+        "services.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "explorer.exe",
+        "conhost.exe", "tabtip.exe", "start.exe", "winemenubuilder.exe",
+        "rundll32.exe", "cmd.exe", "msiexec.exe", "regedit.exe", "wineboot.exe",
+        "steam.exe", "steamwebhelper.exe", "steamservice.exe", "gameoverlayui.exe",
+        "crashhandler.exe", "crashhandler64.exe",
+    ]
+
+    /// Detects whether any non-excluded CrossOver or NotProton game `.exe` is currently running.
+    /// Never triggers on idle macOS Steam (`steam_osx`) or Wine system daemons.
+    static func activeGameExecutable(
+        excluded: Set<String>,
+        processSnapshot: String? = nil
+    ) -> String? {
+        guard let snapshot = processSnapshot ?? ProcessRunner.runningCommands() else { return nil }
+        let excludedLower = Set(excluded.map { $0.lowercased() })
+        for rawLine in snapshot.split(separator: "\n") {
+            let line = String(rawLine)
+            let lower = line.lowercased()
+            // Ignore macOS Steam UI/helpers completely.
+            if lower.contains("steam_osx") || lower.contains("steamwebhelper") { continue }
+            // Look for Wine/CrossOver/NotProton Windows game executables.
+            guard lower.contains(".exe") else { continue }
+            let isWineRuntime = lower.contains("/notproton/") || lower.contains("/crossover")
+                || lower.contains("drive_c") || lower.contains("c:\\") || lower.contains("z:\\")
+            guard isWineRuntime else { continue }
+            // Extract the `.exe` basename token.
+            for token in line.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                let lowerTok = cleaned.lowercased()
+                guard lowerTok.hasSuffix(".exe") else { continue }
+                let normalized = cleaned.replacingOccurrences(of: "\\", with: "/")
+                let base = (normalized as NSString).lastPathComponent
+                let baseLower = base.lowercased()
+                if ignoredGameExecutables.contains(baseLower) { break }
+                if excludedLower.contains(baseLower) || excludedLower.contains(cleaned.lowercased()) { break }
+                return base
+            }
+        }
+        return nil
+    }
+
     static func suppressionRequest(enabled: Bool, inGameModeOnly: Bool,
+                                   onGameProcess: Bool = false,
+                                   excludedGames: Set<String> = [],
+                                   processSnapshot: String? = nil,
                                    activity: () -> GameMode.Activity) -> (suppress: Bool, reason: String) {
         guard enabled else { return (false, "Suppression is off; normal macOS AWDL behavior is allowed.") }
-        guard inGameModeOnly else { return (true, "AWDL suppressed system-wide.") }
-        switch activity() {
-        case .on: return (true, "AWDL suppressed while macOS Game Mode is active.")
-        case .off: return (false, "Waiting for Game Mode; normal macOS AWDL behavior is allowed.")
-        case .checking, .unknown, .unavailable:
-            return (false, "Game Mode status unavailable; AWDL suppression released for safety.")
+        if onGameProcess, let exe = activeGameExecutable(excluded: excludedGames, processSnapshot: processSnapshot) {
+            return (true, "AWDL suppressed while \(exe) is running.")
         }
+        guard inGameModeOnly || onGameProcess else { return (true, "AWDL suppressed system-wide.") }
+        if inGameModeOnly {
+            switch activity() {
+            case .on: return (true, "AWDL suppressed while macOS Game Mode is active.")
+            case .off:
+                return (false, onGameProcess
+                        ? "Waiting for a game or Game Mode; normal macOS AWDL behavior is allowed."
+                        : "Waiting for Game Mode; normal macOS AWDL behavior is allowed.")
+            case .checking, .unknown, .unavailable:
+                return (false, onGameProcess
+                        ? "Waiting for a running game (Game Mode unavailable); normal macOS AWDL behavior is allowed."
+                        : "Game Mode status unavailable; AWDL suppression released for safety.")
+            }
+        }
+        return (false, "Waiting for a game to start; normal macOS AWDL behavior is allowed.")
     }
 
     private static func reconcile() {
         let settings = AutoSettings.load()
-        let (suppress, reason) = suppressionRequest(enabled: settings.suppressAWDL, inGameModeOnly: settings.gameMode) {
+        let (suppress, reason) = suppressionRequest(
+            enabled: settings.suppressAWDL,
+            inGameModeOnly: settings.gameMode,
+            onGameProcess: settings.awdlOnGameProcess,
+            excludedGames: Set(settings.awdlExcludedGames)
+        ) {
             GameMode.readPolicyStatus().activity
         }
         guard let result = exchange(suppress: suppress) else {

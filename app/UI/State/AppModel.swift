@@ -67,6 +67,8 @@ final class Model: ObservableObject {
     @Published var fsr4ResolvedRoot: URL?
     @Published var fsr4RuntimeReady = false
     @Published var fsr4BuildInfo: FSR4.BuildStamp?
+    @Published var fsr4Upstream: FSR4.UpstreamStatus?
+    @Published var fsr4Rebuilding = false
     @Published var fsr4ANRAvailable = false
     @Published var fsr4AvailableProfiles: [FSR4.Profile] = [.int8Lite, .int8LitePixfix, .exactFast]
     var fsr4PollGeneration: UInt64 = 0
@@ -127,8 +129,8 @@ final class Model: ObservableObject {
 
     let extraKey = Libraries.extraKey
 
-    static let seenNotification = Notification.Name("io.github.macgamefix.seen")
-    static let settingsNotification = Notification.Name("io.github.macgamefix.settings")
+    static var seenNotification: Notification.Name { Notification.Name("\(Paths.bundleID).seen") }
+    static var settingsNotification: Notification.Name { Notification.Name("\(Paths.bundleID).settings") }
 
     var settingsTask: Task<Void, Never>?
     var settingsGeneration = 0

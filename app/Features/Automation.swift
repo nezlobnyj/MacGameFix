@@ -587,7 +587,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 // MARK: - The LaunchAgent
 
 enum LaunchAgent {
-    static let label = "io.github.macgamefix.agent"
+    static var label: String { "\(Paths.bundleID).agent" }
     private static var domain: String { "gui/\(getuid())" }
     private static var service: String { "\(domain)/\(label)" }
 

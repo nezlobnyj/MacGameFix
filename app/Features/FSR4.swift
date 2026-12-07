@@ -1656,4 +1656,115 @@ enum FSR4 {
         }
         return msg
     }
+
+    // MARK: - NotProton Plugin Bridge & Upstream Source Sync
+
+    static var notProtonRow: URL { Engine.notproton.appendingPathComponent("plugins/mgf-fsr4.conf") }
+
+    /// Stages or removes a NotProton plugin row (`mgf-fsr4.conf`) pointing at the shared
+    /// `~/Library/Application Support/fsr4-native-macos` runtime so NotProton games use
+    /// the exact same FSR 4 + ANR build and live `panel.conf`/`fg-settings.conf` controls.
+    @discardableResult
+    static func stageNotProtonRow(_ on: Bool, root: URL?, profile: String, sharpness: Double, rcas: Bool) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: Engine.notproton.path) else { return false }
+        guard on, let root, runtimeReady(root: root) else {
+            try? fm.removeItem(at: notProtonRow)
+            return false
+        }
+        let canonical = root.canonicalPath
+        let fwPath = redirectFramework(root: root).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        let fgSettings = root.appendingPathComponent("dist/crossover/fg-settings.conf").path
+        let hookLog = hookLogFile(root: root).path
+        let sharp = String(format: "%.2f", min(1.0, max(0.0, sharpness)))
+        var envLines = [
+            "env = D3DMETAL_FRAMEWORK_PATH=\(fwPath)",
+            "env = FSR4_ROOT=\(canonical)",
+            "env = FSR4_REPLACE=1",
+            "env = FSR4_VERSION=4.1.2",
+            "env = FSR4_PROFILE=\(profile)",
+            "env = FSR4_SHARPNESS=\(sharp)",
+            "env = FSR4_RCAS=\(rcas ? "1" : "0")",
+            "env = FSR4_FG_SETTINGS=\(fgSettings)",
+            "env = FSR4_HOOK_LOG=\(hookLog)",
+            "env = D3DM_ENABLE_METALFX=1",
+        ]
+        if let anr = anrRuntime(root: root) {
+            envLines.append("env = FSR4_ANR_RUNTIME=\(anr.path)")
+        }
+        let row = ([
+            "[NOTPROTON_MGF_FSR4]",
+            "label = FSR 4 Super Resolution (MacGameFix)",
+            "group = MacGameFix / Graphics",
+            "description = Replaces MetalFX temporal upscaling with FSR 4 using MacGameFix's shared runtime (live panel.conf controls)",
+            "section = graphics",
+            "on = 1",
+            "requires = \(hookDylib(root: root).path)",
+        ] + envLines).joined(separator: "\n") + "\n"
+        try? fm.createDirectory(at: notProtonRow.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? String(contentsOf: notProtonRow, encoding: .utf8)) != row else { return false }
+        return (try? row.write(to: notProtonRow, atomically: true, encoding: .utf8)) != nil
+    }
+
+    struct UpstreamStatus: Equatable, Sendable {
+        let repoPath: String
+        let localRevision: String
+        let behindCount: Int
+        let latestTag: String?
+        let error: String?
+    }
+
+    static var defaultSourceRepo: URL {
+        if let env = ProcessInfo.processInfo.environment["MGF_FSR4_SRC"], !env.isEmpty {
+            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath).canonicalURL
+        }
+        return Paths.home.appendingPathComponent("Developer/fsr4-native-macos").canonicalURL
+    }
+
+    /// Checks whether the local `fsr4-native-macos` checkout is behind `origin/main`.
+    static func checkUpstreamStatus(repo: URL = defaultSourceRepo) -> UpstreamStatus {
+        guard FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git").path) else {
+            return UpstreamStatus(repoPath: repo.path, localRevision: "", behindCount: 0, latestTag: nil,
+                                  error: "Local fsr4-native-macos git checkout not found at \(repo.path).")
+        }
+        _ = ProcessRunner.run("/usr/bin/git", ["-C", repo.path, "fetch", "--tags", "--quiet"])
+        let localDesc = ProcessRunner.run("/usr/bin/git", ["-C", repo.path, "describe", "--tags", "--always"]).output
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let behindRes = ProcessRunner.run("/usr/bin/git", ["-C", repo.path, "rev-list", "--count", "HEAD..origin/main"])
+        let behind = Int(behindRes.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let latestTag = ProcessRunner.run("/usr/bin/git", ["-C", repo.path, "describe", "--tags", "--abbrev=0", "origin/main"]).output
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return UpstreamStatus(
+            repoPath: repo.path,
+            localRevision: localDesc,
+            behindCount: behind,
+            latestTag: latestTag.isEmpty ? nil : latestTag,
+            error: behindRes.status == 0 ? nil : "Could not compare against origin/main."
+        )
+    }
+
+    /// Runs `app/build-fsr4.py` (when available) to pull upstream `fsr4-native-macos`,
+    /// rebuild from source, and restage `~/Library/Application Support/fsr4-native-macos`.
+    static func rebuildFromSource(repo: URL = defaultSourceRepo) -> (ok: Bool, message: String) {
+        let candidates = [
+            Paths.home.appendingPathComponent("Developer/MacGameFix/app/build-fsr4.py"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("app/build-fsr4.py"),
+        ]
+        guard let script = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+            return (false, "Could not locate app/build-fsr4.py to rebuild FSR 4 from source.")
+        }
+        let res = ProcessRunner.run("/usr/bin/python3", [script.path], environment: [
+            "MGF_FSR4_SRC": repo.path,
+            "MGF_FSR4_SKIP_TESTS": "1",
+        ])
+        let lines = res.output.split(separator: "\n").map(String.init)
+        if res.status == 0 {
+            let summary = lines.last(where: { $0.contains("Staged FSR 4") }) ?? "FSR 4 rebuilt and staged from source."
+            appendLog(summary)
+            return (true, summary.trimmingCharacters(in: .whitespaces))
+        }
+        let detail = lines.suffix(4).joined(separator: " ")
+        appendLog("FSR 4 source rebuild failed: \(detail)")
+        return (false, detail.isEmpty ? "FSR 4 rebuild failed (exit \(res.status))." : detail)
+    }
 }

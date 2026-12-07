@@ -42,6 +42,10 @@ enum EnginePart: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var argument: String { "--part=\(rawValue)" }
 
+    /// Hybrid mode keeps both DualSense controllers and Copy protection under Rosetta
+    /// offered for standalone CrossOver.app (NotProton runners skip retired modules via LEAVE).
+    static let offered: [EnginePart] = EnginePart.allCases
+
     var title: String {
         switch self {
         case .controls: return "DualSense controllers"
@@ -108,13 +112,14 @@ enum EnginePart: String, CaseIterable, Identifiable {
 
 /// The installer's word for one CrossOver.
 enum EngineState: Equatable {
-    case unknown, installed, outdated, half, absent, noModules
+    case unknown, installed, outdated, leaving, half, absent, noModules
 
     var label: String {
         switch self {
         case .unknown: return "…"
         case .installed: return "Installed"
         case .outdated: return "Update available"
+        case .leaving: return "Retiring to NotProton plugins"
         case .half: return "Partly installed"
         case .absent: return "Not installed"
         case .noModules: return "Not available for this build yet"
@@ -213,7 +218,7 @@ enum Engine {
     }
 
     private static let installerStates: [String: EngineState] = [
-        "installed": .installed, "outdated": .outdated, "half": .half,
+        "installed": .installed, "outdated": .outdated, "leaving": .leaving, "half": .half,
         "absent": .absent, "nomodules": .noModules
     ]
 
@@ -221,8 +226,9 @@ enum Engine {
         let out = Collected()
         let code = await run(target, part: part, catalog: catalog, ["--status"]) { out.add($0) }
         guard code == 0 else { return .unknown }
-        return out.all.lazy.compactMap { installerStates[$0.trimmingCharacters(in: .whitespaces)] }
-            .first ?? .unknown
+        let trimmed = out.all.map { $0.trimmingCharacters(in: .whitespaces) }
+        if trimmed.contains("leaving") { return .leaving }
+        return trimmed.lazy.compactMap { installerStates[$0] }.first ?? .unknown
     }
 
     /// Runs engine-modules.sh on one CrossOver, under the lock the game
@@ -297,8 +303,8 @@ enum Engine {
                 guard kept || fresh else { continue }
                 let before = await status(target, part: part, catalog: catalog)
                 let needs: String
-                if before == .outdated {
-                    needs = "a newer \(part.title) improvement"
+                if before == .outdated || before == .leaving {
+                    needs = before == .leaving ? "to retire replaced Wine modules to NotProton plugins" : "a newer \(part.title) improvement"
                 } else if before == .absent || before == .half {
                     needs = kept ? "the \(part.title) improvement again: something replaced it, such as a CrossOver or NotProton update"
                         : "the \(part.title) improvement: it is a new CrossOver build"

@@ -61,11 +61,29 @@ struct GraphicsView: View {
                 }
                 if let info = model.fsr4BuildInfo {
                     LabeledContent("Runtime build") {
-                        Text(info.displayLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .help("Commit \(info.commit)\nBuilt \(info.builtAt)\nCrossOver: \(info.crossOverApp)")
+                        HStack(spacing: 8) {
+                            Text(info.displayLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .help("Commit \(info.commit)\nBuilt \(info.builtAt)\nCrossOver: \(info.crossOverApp)")
+                            if let up = model.fsr4Upstream, up.behindCount > 0 {
+                                FeaturePill(text: "\(up.behindCount) behind\(up.latestTag.map { " (\($0))" } ?? "")", color: .orange)
+                            }
+                            Button(model.fsr4Rebuilding ? "Rebuilding…" : "Update & Rebuild") {
+                                model.rebuildFSR4FromSource()
+                            }
+                            .controlSize(.small)
+                            .disabled(model.busy || model.fsr4Rebuilding)
+                        }
+                    }
+                } else {
+                    LabeledContent("Upstream sync") {
+                        Button(model.fsr4Rebuilding ? "Rebuilding…" : "Pull & Build FSR 4") {
+                            model.rebuildFSR4FromSource()
+                        }
+                        .controlSize(.small)
+                        .disabled(model.busy || model.fsr4Rebuilding)
                     }
                 }
                 let profiles = model.fsr4AvailableProfiles
@@ -327,6 +345,10 @@ struct SystemPowerView: View {
                             .labelsHidden().toggleStyle(.switch).disabled(model.busy)
                     }
                 }
+                Toggle("Auto-suppress while a game is running", isOn: Binding(
+                    get: { model.settings.awdlOnGameProcess }, set: { model.setAWDLOnGameProcess($0) }))
+                    .disabled(model.busy || !model.settings.suppressAWDL)
+                    .help("Turns AWDL off when any CrossOver or NotProton game runs (including borderless windowed) and restores it when the game exits. Ignores idle Steam.")
                 Text(model.awdlStatus).font(.caption).foregroundStyle(.secondary)
                 if !model.awdlError.isEmpty {
                     Text(model.awdlError).font(.caption).foregroundStyle(.red)

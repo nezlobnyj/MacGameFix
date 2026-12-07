@@ -6,6 +6,12 @@
 import Foundation
 
 enum Paths {
+    /// Effective app bundle identifier (isolated from upstream `io.github.macgamefix` for local builds).
+    static var bundleID: String {
+        if let bid = Bundle.main.bundleIdentifier, !bid.isEmpty { return bid }
+        return "io.github.macgamefix.local"
+    }
+
     /// The user's home. MACGAMEFIX_HOME stands in for it in the automation
     /// tests, since Foundation reads the home from the account, not from $HOME.
     static let home: URL = ProcessInfo.processInfo.environment["MACGAMEFIX_HOME"]
