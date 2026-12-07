@@ -199,3 +199,25 @@ struct NativeInstallersView: View {
         }
     }
 }
+
+/// Top-level Recomp sidebar view hosting static recompilation ports and their installers.
+struct RecompView: View {
+    @ObservedObject var model: Model
+    @StateObject private var installers = NativeInstallersModel()
+
+    private var extraFolders: [URL] {
+        (UserDefaults.standard.stringArray(forKey: model.extraKey) ?? []).map { URL(fileURLWithPath: $0) }
+    }
+
+    var body: some View {
+        Form {
+            NativePortSection(port: NativePort.batman, extra: extraFolders)
+            NativePortSection(port: NativePort.bioshock, extra: extraFolders)
+            NativeInstallersView(model: installers, extra: extraFolders)
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            installers.refresh(extra: extraFolders)
+        }
+    }
+}

@@ -110,6 +110,10 @@ final class Model: ObservableObject {
     @Published var engineRows: [EngineRow] = []
     @Published var appManagementBlocked: [String] = []
     @Published var engineBuilds: [EngineBuild] = []
+    @Published var notProtonPlugins: [(id: String, label: String, state: NotProtonPlugins.State)] = []
+    @Published var notProtonVersionLine: (text: String, warns: Bool)?
+    @Published var notProtonPluginsMessage = ""
+    @Published var steamShortcuts: [SteamArtwork.Shortcut] = []
     @Published var pad = PadStore()
     @Published var padGames: [InstalledGame] = []
     @Published var localProfileNotes: [String: String] = [:]

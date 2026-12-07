@@ -29,6 +29,7 @@ import Foundation
             testTarget: testTarget
         )
         try CoreUtilitiesTests.run(root: root)
+        NotProtonAndSteamTests.runAll()
         print("All modular Swift tests passed.")
     }
 }

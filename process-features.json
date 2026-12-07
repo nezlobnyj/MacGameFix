@@ -18,6 +18,14 @@
       "needs_engine": "winevideo",
       "engine_not_needed_on": "CrossOver Preview 27"
     },
+    "Buckshot Roulette.exe": {
+      "title": "Buckshot Roulette",
+      "backend": "",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Square tiles of the picture flicker black; the sound crackles"
+    },
     "Chronos-Win64-Shipping.exe": {
       "title": "Life is Strange: Double Exposure",
       "backend": "d3dmetal",
@@ -35,6 +43,14 @@
       "env": {},
       "symptom": "Windows light up in flat violet, cyan and yellow",
       "not_needed_from_gptk": "4.0b3"
+    },
+    "CotW-Win64-Shipping.exe": {
+      "title": "FATAL FURY: City of the Wolves",
+      "backend": "d3dmetal",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Startup video plays with sound, no picture"
     },
     "Cyberpunk2077": {
       "title": "Cyberpunk 2077",
@@ -60,6 +76,22 @@
       "env": {},
       "symptom": "Cutscene runs with sound, picture black",
       "codec_shipped_by": "CrossOver Preview 27"
+    },
+    "F1_25.exe": {
+      "title": "F1 25",
+      "backend": "d3dmetal",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Starts only through Swofty Launcher, and closed half a minute in on NotProton"
+    },
+    "FC27.exe": {
+      "title": "EA SPORTS FC 27",
+      "backend": "d3dmetal",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Steam's Play starts nothing; with FC 27 Live Editor it closed after the EA SPORTS logo"
     },
     "ForzaHorizon5.exe": {
       "title": "Forza Horizon 5",
@@ -128,7 +160,8 @@
       "codec": "",
       "gptk": "",
       "env": {},
-      "symptom": "Cutscene runs with sound, picture solid green; a crash dialog on leaving"
+      "symptom": "Cutscene runs with sound, picture solid green; a crash dialog on leaving",
+      "not_needed_from_gptk": "4.0b3"
     },
     "MK11_DX12.exe": {
       "title": "Mortal Kombat 11",
@@ -189,6 +222,14 @@
       "env": {},
       "symptom": "Cutscene refuses to play, then crashes"
     },
+    "WO3U.exe": {
+      "title": "WARRIORS OROCHI 3 Ultimate Definitive Edition",
+      "backend": "dxmt",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Startup and story videos are black"
+    },
     "nioh2.exe": {
       "title": "Nioh 2",
       "backend": "dxmt",
@@ -200,10 +241,11 @@
     "Nioh3.exe": {
       "title": "Nioh 3",
       "backend": "d3dmetal",
-      "codec": "",
+      "codec": "libgstmatroska",
       "gptk": "",
       "env": {},
-      "symptom": "Failed to play movie"
+      "symptom": "Failed to play movie",
+      "codec_shipped_by": "CrossOver Preview 27"
     },
     "oriwotw.exe": {
       "title": "Ori and the Will of the Wisps",
@@ -220,6 +262,22 @@
       "gptk": "4",
       "env": {},
       "symptom": "Never opens a window under Rosetta (Denuvo)"
+    },
+    "RDR2.exe": {
+      "title": "Red Dead Redemption 2",
+      "backend": "d3dmetal",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Red Dead Online never connects to its servers"
+    },
+    "RaymanLegendsRetold_steam.exe": {
+      "title": "Rayman Legends Retold",
+      "backend": "d3dmetal",
+      "codec": "",
+      "gptk": "",
+      "env": {},
+      "symptom": "Glows and sparks burst into large bright shapes that flicker"
     },
     "re2.exe": {
       "title": "RESIDENT EVIL 2",
@@ -286,13 +344,22 @@
       "env": {},
       "symptom": "Black screen at start; DLSS said to be unsupported"
     },
-    "WoLong.exe": {
-      "title": "Wo Long: Fallen Dynasty",
+    "TownToCity-Win64-Shipping.exe": {
+      "title": "Town to City",
       "backend": "d3dmetal",
       "codec": "",
       "gptk": "",
       "env": {},
-      "symptom": "Cutscene runs with sound, picture black"
+      "symptom": "Freezes on D3DMetal 3.0 and 4.0b2"
+    },
+    "WoLong.exe": {
+      "title": "Wo Long: Fallen Dynasty",
+      "backend": "d3dmetal",
+      "codec": "libgstmatroska",
+      "gptk": "",
+      "env": {},
+      "symptom": "Cutscene runs with sound, picture black",
+      "codec_shipped_by": "CrossOver Preview 27"
     }
   }
 }

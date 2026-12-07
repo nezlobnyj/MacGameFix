@@ -523,6 +523,9 @@ enum Agent {
                 for e in recorded { current.record(e) }
             }
         }
+        _ = NotProtonRow.keepAll()
+        _ = RowsByGame.pass()
+        _ = Fans.keepNotProtonRow()
         if notify { for e in events { Notifier.post(e) } }
         return events
     }

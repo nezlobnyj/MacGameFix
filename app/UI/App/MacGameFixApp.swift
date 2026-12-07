@@ -8,6 +8,7 @@ import SwiftUI
 
 enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     case games
+    case recomp
     case graphics
     case systemPower
     case controllers
@@ -19,6 +20,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .games: return "Games"
+        case .recomp: return "Recomp"
         case .graphics: return "FSR 4"
         case .systemPower: return "System & Power"
         case .controllers: return "Controllers"
@@ -30,6 +32,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .games: return "square.grid.2x2"
+        case .recomp: return "cpu"
         case .graphics: return "sparkles"
         case .systemPower: return "gauge.with.dots.needle.67percent"
         case .controllers: return "gamecontroller"
@@ -49,6 +52,7 @@ struct ContentView: View {
             List(selection: $selection) {
                 Section("Library") {
                     sidebarRow(.games, badge: model.libraryEntries.isEmpty ? nil : "\(model.libraryEntries.count)")
+                    sidebarRow(.recomp)
                 }
                 Section("Performance") {
                     sidebarRow(.graphics, activeDot: model.fsr4LiveActive ? .green : (model.settings.fsr4 ? .accentColor : nil))
@@ -141,6 +145,8 @@ struct ContentView: View {
         switch selection ?? .games {
         case .games:
             GamesView(model: model)
+        case .recomp:
+            RecompView(model: model)
         case .graphics:
             GraphicsView(model: model)
         case .systemPower:

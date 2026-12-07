@@ -868,4 +868,53 @@ extension Model {
             }
         }
     }
+
+    // MARK: - NotProton Plugins
+
+    func refreshNotProtonPlugins() {
+        Task {
+            let (states, ver) = await Task.detached(priority: .utility) {
+                (NotProtonPlugins.states() ?? [], NotProtonVersion.line())
+            }.value
+            notProtonPlugins = states
+            notProtonVersionLine = ver
+        }
+    }
+
+    func installNotProtonPlugins(only id: String? = nil) {
+        guard !busy else { return }
+        busy = true
+        notProtonPluginsMessage = ""
+        Task {
+            let res = await Task.detached(priority: .utility) {
+                let r = NotProtonPlugins.install(only: id)
+                if !r.refused {
+                    _ = NotProtonRow.keepAll()
+                    _ = RowsByGame.pass()
+                }
+                return r
+            }.value
+            busy = false
+            let summary = res.said.joined(separator: " · ")
+            notProtonPluginsMessage = summary
+            if !summary.isEmpty { logEvent("NotProton plugins: \(summary)") }
+            refreshNotProtonPlugins()
+        }
+    }
+
+    func removeNotProtonPlugin(_ id: String) {
+        guard !busy else { return }
+        busy = true
+        notProtonPluginsMessage = ""
+        Task {
+            let res = await Task.detached(priority: .utility) {
+                NotProtonPlugins.remove(id)
+            }.value
+            busy = false
+            let summary = res.said.joined(separator: " · ")
+            notProtonPluginsMessage = summary
+            if !summary.isEmpty { logEvent("NotProton plugins: \(summary)") }
+            refreshNotProtonPlugins()
+        }
+    }
 }

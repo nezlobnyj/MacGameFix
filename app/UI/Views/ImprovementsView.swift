@@ -447,12 +447,90 @@ struct RunnersView: View {
             }
 
             ForEach(EnginePart.allCases) { part in ImprovementSection(part: part, model: model) }
+
+            // NotProton Plugins (2.0.0)
+            Section {
+                if let ver = model.notProtonVersionLine {
+                    Text(ver.text)
+                        .font(.caption)
+                        .foregroundStyle(ver.warns ? .orange : .secondary)
+                }
+                if model.notProtonPlugins.isEmpty {
+                    Text("NotProton is not installed (or has no plugins folder yet).")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.notProtonPlugins, id: \.id) { item in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.label)
+                                Text(pluginStateLabel(item.state))
+                                    .font(.caption)
+                                    .foregroundStyle(pluginStateColor(item.state))
+                            }
+                            Spacer()
+                            switch item.state {
+                            case .notInstalled, .behind:
+                                Button(item.state == .behind ? "Update" : "Install") {
+                                    model.installNotProtonPlugins(only: item.id)
+                                }
+                                .controlSize(.small).disabled(model.busy)
+                            case .inPlace:
+                                Button("Remove") {
+                                    model.removeNotProtonPlugin(item.id)
+                                }
+                                .controlSize(.small).disabled(model.busy)
+                            case .unworkable, .foreign:
+                                EmptyView()
+                            }
+                        }
+                    }
+                    HStack {
+                        Button("Install / Update All") { model.installNotProtonPlugins() }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy)
+                        Spacer()
+                        Button("Refresh") { model.refreshNotProtonPlugins() }
+                            .disabled(model.busy)
+                    }
+                }
+                if !model.notProtonPluginsMessage.isEmpty {
+                    Text(model.notProtonPluginsMessage)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } header: {
+                ImprovementHeader(symbol: "puzzlepiece.extension", title: "NotProton Plugins",
+                                  summary: "In-memory Engine fixes, DualSense FEX controls, Opus/VP8/VP9 codecs, D3DMetal fixes, and panel rows for NotProton 1.3+.")
+            } footer: {
+                Text("Quit Steam and NotProton before installing or removing plugins. Standalone CrossOver.app keeps using the Wine Modules above.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .onAppear {
             if model.engineRows.isEmpty { model.scanEngine() }
+            model.refreshNotProtonPlugins()
         }
         .sheet(isPresented: $supported) { SupportedPatchesSheet(games: model.games) }
+    }
+
+    private func pluginStateLabel(_ state: NotProtonPlugins.State) -> String {
+        switch state {
+        case .inPlace: return "Installed"
+        case .behind: return "Update available"
+        case .notInstalled: return "Not installed"
+        case .unworkable(let why): return why
+        case .foreign: return "Managed outside MacGameFix"
+        }
+    }
+
+    private func pluginStateColor(_ state: NotProtonPlugins.State) -> Color {
+        switch state {
+        case .inPlace: return .green
+        case .behind: return .orange
+        case .notInstalled, .foreign: return .secondary
+        case .unworkable: return .orange
+        }
     }
 }
 

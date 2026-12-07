@@ -10,6 +10,7 @@ import SwiftUI
 struct GamesView: View {
     @ObservedObject var model: Model
     @State private var supported = false
+    @State private var showSteamArtwork = false
     @State private var instructionsFor: Game?
     @State private var padGame: InstalledGame?
     @State private var reportGame: ProbeGame?
@@ -56,6 +57,7 @@ struct GamesView: View {
                         ProgressView().controlSize(.small).accessibilityLabel("Working")
                     }
                 }
+                Button("Steam Artwork…") { showSteamArtwork = true }
                 Button("Supported Patches…") { supported = true }
                 Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
                 Button("Scan") {
@@ -138,6 +140,7 @@ struct GamesView: View {
         }
         .onAppear {
             if model.settingsReady { model.refreshPerGameStates() }
+            model.refreshSteamShortcuts()
             if model.selectedGameID == nil { model.selectedGameID = rows.first?.id }
         }
         .onChange(of: model.selectedGameID) { _, newID in
@@ -145,6 +148,7 @@ struct GamesView: View {
             for i in model.hits.indices { model.hits[i].selected = hitIDs.contains(model.hits[i].id) && model.hits[i].selectable }
         }
         .sheet(isPresented: $supported) { SupportedPatchesSheet(games: model.games) }
+        .sheet(isPresented: $showSteamArtwork, onDismiss: { model.refreshSteamShortcuts() }) { SteamArtworkSheet() }
         .sheet(item: $instructionsFor) { InstructionsSheet(game: $0) }
         .sheet(item: $padGame, onDismiss: { model.refreshPerGameStates() }) { game in PadGameSheet(game: game, model: model) }
         .sheet(item: $reportGame) { game in ReportSheet(game: game, model: model) }
@@ -536,7 +540,25 @@ private struct GameInspectorView: View {
 
     @ViewBuilder
     private var launchControl: some View {
-        if entry.profile.launchScript != nil || entry.steamBottles.isEmpty {
+        let nonSteamShortcut = model.matchingSteamShortcut(for: entry)
+        if let shortcut = nonSteamShortcut {
+            Menu {
+                Button("Play via NotProton (Steam)") { model.launchViaNotProton(shortcut) }
+                Divider()
+                Button("Play via CrossOver") { model.launch(entry) }
+                ForEach(entry.steamBottles, id: \.path) { bottle in
+                    Button("\(bottle.lastPathComponent) — \(bottle.deletingLastPathComponent().path)") {
+                        model.launch(entry, bottle: bottle)
+                    }
+                }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            } primaryAction: {
+                model.launchViaNotProton(shortcut)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy)
+        } else if entry.profile.launchScript != nil || entry.steamBottles.isEmpty {
             Button { model.launch(entry) } label: {
                 Label("Play", systemImage: "play.fill")
             }
@@ -544,7 +566,7 @@ private struct GameInspectorView: View {
             .disabled(model.busy)
         } else {
             Menu {
-                if entry.nativeSteam { Button("Mac Steam") { model.launch(entry) } }
+                if entry.nativeSteam { Button("Mac Steam (NotProton)") { model.launch(entry) } }
                 ForEach(entry.steamBottles, id: \.path) { bottle in
                     Button("\(bottle.lastPathComponent) — \(bottle.deletingLastPathComponent().path)") {
                         model.launch(entry, bottle: bottle)

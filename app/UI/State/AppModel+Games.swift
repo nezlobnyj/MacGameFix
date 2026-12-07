@@ -326,4 +326,30 @@ extension Model {
             failure.runModal()
         }
     }
+
+    func refreshSteamShortcuts() {
+        Task {
+            steamShortcuts = await Task.detached(priority: .utility) {
+                SteamArtwork.shortcuts()
+            }.value
+        }
+    }
+
+    func matchingSteamShortcut(for entry: LibraryEntry) -> SteamArtwork.Shortcut? {
+        guard !steamShortcuts.isEmpty else { return nil }
+        let targetExe = entry.profile.executable?.canonicalPath.lowercased()
+        let targetName = entry.profile.name.lowercased()
+        return steamShortcuts.first { sc in
+            let scExe = sc.exe.trimmingCharacters(in: CharacterSet(charactersIn: "\"")).lowercased()
+            if let targetExe, !scExe.isEmpty, scExe == targetExe { return true }
+            return sc.appname.lowercased() == targetName
+        }
+    }
+
+    func launchViaNotProton(_ shortcut: SteamArtwork.Shortcut) {
+        guard let url = SteamArtwork.launchURL(shortcut: shortcut) else { return }
+        NSWorkspace.shared.open(url)
+        status = "Launching \(shortcut.appname) via NotProton (Steam)…"
+        logEvent("Launched \(shortcut.appname) via NotProton (\(url.absoluteString)).")
+    }
 }
