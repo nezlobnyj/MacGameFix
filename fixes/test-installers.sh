@@ -350,10 +350,10 @@ npbzr > /dev/null 2>&1 && [ "$(npstr)" = installed ] && say ok "pbz in NotProton
 # arms nothing, so the fix is not complete and says so, rather than reading installed.
 nphost="$nhome/Library/Application Support/notproton/plugin-host.dylib"; mv "$nphost" "$nphost.away"
 npwhy="$(HOME="$nhome" MGVF_BOTTLE="$npfx" MGVF_NOTPROTON_VERSION=1.3.0 MGVF_STEAM_RUNNING=0 /bin/bash "$npc/fixes/install-pbz-fix.sh" "$npc/game" --status 2>&1)"
-[ "$(npstr)" = half ] && case "$npwhy" in *"Why: everything else is in place, but NotProton's plugin host is not installed"*"no NotProton release has the plugin host yet"*) true ;; *) false ;; esac \
+[ "$(npstr)" = half ] && case "$npwhy" in *"Why: everything else is in place, but NotProton's plugin host is not installed"*"NotProton 1.3.0 and later have the plugin host"*) true ;; *) false ;; esac \
   && npbzr > "$W/pbzrows.nohost.log" 2>&1 && /usr/bin/grep -q "^note: not complete: NotProton's plugin host is not installed" "$W/pbzrows.nohost.log" \
   && ! /usr/bin/grep -q 'put the Rosetta improvement in it' "$W/pbzrows.nohost.log" && [ "$(npstr)" = half ] \
-  && say ok "pbz in NotProton on 41303 Rosetta without the plugin host: half, the status and the install say the host is missing and no release has it" \
+  && say ok "pbz in NotProton on 41303 Rosetta without the plugin host: half, the status and the install say the host is missing and that NotProton has it from 1.3.0" \
   || say FAIL "pbz rows: no host ($(npstr), $(printf '%s' "$npwhy" | tr '\n' ' '), $(tail -2 "$W/pbzrows.nohost.log" | tr '\n' ' '))"
 mv "$nphost.away" "$nphost"
 [ "$(npstr)" = installed ] && say ok "pbz in NotProton on 41303 Rosetta: with the plugin host back, installed" || say FAIL "pbz rows: host back ($(npstr))"
@@ -380,7 +380,8 @@ nrun notproton-a " group improves needed_for"
 [ "$(npstr)" = half ] && npbzr > /dev/null 2>&1 && [ "$(npstr)" = installed ] \
   && /usr/bin/grep -qx 'needed_for = 4115450 The game never opens a window.' "$nshared" && /usr/bin/grep -qx 'needed_for = 3059520 The game crashes about a minute after it starts.' "$nshared" \
   && /usr/bin/grep -qx 'needed_for = 4315530 The game closes a few seconds after it starts.' "$nshared" \
-  && [ "$(/usr/bin/grep -c '^needed_for = ' "$nshared")" = 6 ] && [ "$(/usr/bin/grep -c '^improves = ' "$nshared")" = 1 ] \
+  && /usr/bin/grep -qx 'needed_for = 4084710 The game does not start.' "$nshared" \
+  && [ "$(/usr/bin/grep -c '^needed_for = ' "$nshared")" = 7 ] && [ "$(/usr/bin/grep -c '^improves = ' "$nshared")" = 1 ] \
   && /usr/bin/grep -qx 'improves = 2483190 Online sessions do not connect, and an idle timer thread keeps a processor busy.' "$nshared" \
   && [ "$(/usr/bin/grep -vE '^(needed_for|improves) = ' "$nshared")" = "$nshared0" ] \
   && /usr/bin/grep -qx 'improves = 4115450 The game recompiles its shaders each time it is launched.' "$ncache" && [ "$(/usr/bin/grep -v '^improves = ' "$ncache")" = "$ncache0g" ] \
@@ -527,8 +528,8 @@ f1 > "$W/f125.install.log" 2>&1 || say FAIL "f1 25: install failed: $(tail -2 "$
   && say ok "f1 25 in NotProton: Swofty Launcher's window gets the two Wine modules as a runner variant for 41303; the player's launcher, the play script, the two values, the links, no row of its own but four shared rows for it, each saying where it was played, Swofty's profiles offered by name (not one it could not carry, nor vanilla twice), the engine library, both shared switches and the script in the launch options, on a runner without patch 0038" || say FAIL "f1 25: installed ($(f1st)): $(tail -3 "$W/f125.install.log")"
 mv "$fnp/plugin-host.dylib" "$fnp/plugin-host.away"
 fout="$(f1 --status 2>&1)"   # read whole: a reader that leaves early would end the status with a broken pipe
-[ "$(f1st)" = half ] && case "$fout" in *'no NotProton release has the plugin host yet'*) true ;; *) false ;; esac && case "$fout" in *'update NotProton'*) false ;; *) true ;; esac \
-  && say ok "f1 25 in NotProton: without NotProton's plugin host it is half, and says no release has it rather than to update NotProton" || say FAIL "f1 25: no plugin host ($(f1st))"
+[ "$(f1st)" = half ] && case "$fout" in *"NotProton 1.3.0 and later have the plugin host, and NotProton's Update brings it"*) true ;; *) false ;; esac \
+  && say ok "f1 25 in NotProton: without NotProton's plugin host it is half, and says NotProton has it from 1.3.0 and its Update brings it" || say FAIL "f1 25: no plugin host ($(f1st))"
 mv "$fnp/plugin-host.away" "$fnp/plugin-host.dylib"
 echo '# older' >> "$fstore/f125-swofty-play.sh"
 [ "$(f1st)" = outdated ] && f1 > /dev/null 2>&1 && [ "$(f1st)" = installed ] \
@@ -808,9 +809,9 @@ ewin > "$W/fc27.install.log" 2>&1 || say FAIL "fc 27: install failed: $(tail -2 
   && say ok "fc 27 in NotProton: the folder the player chose (the one around Live Editor's) copied without its logs, the play script, no row of its own but the three shared rows for it and the engine library, the two shared switches and the script in the launch options, on a runner without patch 0041, nothing in the game folder, and the warning" || say FAIL "fc 27: installed ($(e1st)): $(tail -3 "$W/fc27.install.log")"
 mv "$enp/plugin-host.dylib" "$enp/plugin-host.away"
 eout="$(e1 --status 2>&1)"
-[ "$(e1st)" = half ] && case "$eout" in *'no NotProton release has the plugin host yet'*) true ;; *) false ;; esac && case "$eout" in *'update NotProton'*) false ;; *) true ;; esac \
+[ "$(e1st)" = half ] && case "$eout" in *"NotProton 1.3.0 and later have the plugin host, and NotProton's Update brings it"*) true ;; *) false ;; esac \
   && ! e1 > "$W/fc27.nohost.log" 2>&1 && /usr/bin/grep -q 'plugin host' "$W/fc27.nohost.log" \
-  && say ok "fc 27 in NotProton: without NotProton's plugin host it is half and says no release has it, and an install stops" || say FAIL "fc 27: no plugin host ($(e1st))"
+  && say ok "fc 27 in NotProton: without NotProton's plugin host it is half and says NotProton has it from 1.3.0, and an install stops" || say FAIL "fc 27: no plugin host ($(e1st))"
 mv "$enp/plugin-host.away" "$enp/plugin-host.dylib"
 # An install from before the activation row: its switch was never put in. It reads half, and the
 # install that brings the row switches it on, once, with the play script already in the options.
@@ -1258,7 +1259,7 @@ fnrun_with " patch"
 # Nothing else carries the sign-in fix on that runner, so the fix reads half and says why.
 fnp --install > "$fn/install0.log" 2>&1 && [ "$(fnst)" = half ] && [ ! -e "$fnconf" ] && [ "$(cat "$fnvdf")" = "$fnvdf0" ] \
   && /usr/bin/grep -q "^note: not complete: NotProton's plugin host is not installed, so NotProton's Xbox Live sign in row cannot be offered" "$fn/install0.log" \
-  && fnp --status 2>&1 | /usr/bin/grep -q "^Why: everything else is in place, but NotProton's plugin host is not installed.*no NotProton release has the plugin host yet" \
+  && fnp --status 2>&1 | /usr/bin/grep -q "^Why: everything else is in place, but NotProton's plugin host is not installed.*NotProton 1.3.0 and later have the plugin host" \
   && say ok "fh5 in NotProton: without NotProton's plugin host the fix installs, writes no row, reads half and says why" || say FAIL "fh5 NotProton: no host ($(fnst), $(tail -2 "$fn/install0.log" | tr '\n' ' '))"
 : > "$fnnp/plugin-host.dylib"; fnrun_with ""
 [ "$(fnst)" = installed ] && fnp --install > /dev/null 2>&1 && [ ! -e "$fnconf" ] \
@@ -1398,7 +1399,7 @@ mkdir -p "$(dirname "$f6clone")"; cp -R "$f6run" "$f6clone"
 printf '27.0.0.41073-fex\n' > "$f6/notproton-build"
 f6config="$f6home/Library/Application Support/Steam/userdata/1/config"; mkdir -p "$f6config"
 printf '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "2483190" { "LaunchOptions" "PERSONAL=keep %%command%%" } } } } } }\n' > "$f6config/localconfig.vdf"
-# MGVF_FH6_GPU_IDENTITY: the tests decide, not the Mac they run on (F6GPU=1 for the M5 case).
+# MGVF_FH6_GPU_IDENTITY: the tests decide, not the Mac they run on (F6GPU=1 for the identity).
 f6do() { HOME="$f6home" MGVF_MODULES="$f6modules" MGVF_CX="$f6run" MGVF_BOTTLE="$f6pfx" MGVF_FH6_GPU_IDENTITY="${F6GPU:-0}" /bin/bash "$f6fix/install-fh6-fix.sh" "$f6game" "$@"; }
 f6st() { f6do --status 2>/dev/null | /usr/bin/grep -E '^(installed|absent|half)$' | tail -1; }
 [ "$(f6st)" = absent ] && say ok "fh6 on a fake prefix: absent before" || say FAIL "fh6: absent before ($(f6st))"
@@ -1471,7 +1472,7 @@ f6do --restore > "$f6/stale-restore.log" 2>&1 && [ "$(f6st)" = absent ] \
   && [ "$(cat "$f6sys/ntdll.dll")" = "original prefix PE" ] && [ ! -e "$f6sys/ntdll.dll.mgf-fh6-original" ] \
   && say ok "fh6 on a fake prefix: restoring with the kept ntdll.dll already in place drops the copy" \
   || say FAIL "fh6: restore with the original in place ($(f6st), $(tail -2 "$f6/stale-restore.log" | tr '\n' ' '))"
-# Apple M5 (#231, #245): FHE21 at startup until D3DMetal shows the game an NVIDIA GPU. There the
+# Apple M5 and M4 Pro (#231, #245, #303): FHE21 at startup until D3DMetal shows the game an NVIDIA GPU. The
 # install adds the three identity values, an install without them reads half, a value the player
 # set is kept, and a restore gives back the player's launch options as they were.
 f6opts() { /usr/bin/perl -ne 'if (/"LaunchOptions" "((?:\\.|[^"\\])*)"/) { ($o = $1) =~ s/\\(.)/$1/g; print "$o\n" }' "$f6config/localconfig.vdf"; }
@@ -1481,16 +1482,16 @@ F6GPU=1 f6st | /usr/bin/grep -qx half \
   && F6GPU=1 f6do --install > "$f6/gpu.log" 2>&1 && [ "$(F6GPU=1 f6st)" = installed ] \
   && f6opts | /usr/bin/grep -q 'NOTPROTON_ENV_D3DM_DEVICE_DESCRIPTION="NVIDIA GeForce RTX 4070" NOTPROTON_ENV_D3DM_DEVICE_ID=10118 NOTPROTON_ENV_D3DM_VENDOR_ID=4318 .*PERSONAL=keep %command%$' \
   && [ "$(f6st)" = installed ] \
-  && say ok "fh6 on an M5: the install adds the NVIDIA identity to the launch options, and reads half without it" \
-  || say FAIL "fh6: M5 GPU identity ($(F6GPU=1 f6st), $(f6opts), $(tail -2 "$f6/gpu.log" | tr '\n' ' '))"
+  && say ok "fh6 GPU identity: the install adds the NVIDIA identity to the launch options, and reads half without it" \
+  || say FAIL "fh6: GPU identity ($(F6GPU=1 f6st), $(f6opts), $(tail -2 "$f6/gpu.log" | tr '\n' ' '))"
 f6do --restore > /dev/null 2>&1
-[ "$(f6opts)" = "$f6gpu_before" ] && say ok "fh6 on an M5: a restore gives back the launch options as they were" || say FAIL "fh6: M5 restore ($(f6opts))"
+[ "$(f6opts)" = "$f6gpu_before" ] && say ok "fh6 GPU identity: a restore gives back the launch options as they were" || say FAIL "fh6: GPU identity restore ($(f6opts))"
 f6gpu_vdf="$(cat "$f6config/localconfig.vdf")"
 printf '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "2483190" { "LaunchOptions" "NOTPROTON_ENV_D3DM_VENDOR_ID=4098 PERSONAL=keep %%command%%" } } } } } }\n' > "$f6config/localconfig.vdf"
 F6GPU=1 f6do --install > "$f6/gpu-own.log" 2>&1 && [ "$(F6GPU=1 f6st)" = installed ] \
   && f6opts | /usr/bin/grep -q 'NOTPROTON_ENV_D3DM_VENDOR_ID=4098 PERSONAL=keep %command%$' && [ "$(f6opts | /usr/bin/grep -o 'D3DM_VENDOR_ID' | wc -l | tr -d ' ')" = 1 ] \
-  && say ok "fh6 on an M5: a GPU vendor the player set stays, and the rest is added" \
-  || say FAIL "fh6: M5 with the player's own vendor ($(F6GPU=1 f6st), $(f6opts))"
+  && say ok "fh6 GPU identity: a GPU vendor the player set stays, and the rest is added" \
+  || say FAIL "fh6: GPU identity with the player's own vendor ($(F6GPU=1 f6st), $(f6opts))"
 F6GPU=1 f6do --restore > /dev/null 2>&1
 printf '%s\n' "$f6gpu_vdf" > "$f6config/localconfig.vdf"
 # A kept "original" that is the fix's own DLL, beside the same DLL in place (seen on a real
@@ -1693,8 +1694,8 @@ cp "$FIX/mgf-engine.dylib" "$f6rplug/mgf-engine.dylib"
 # exception on signal stack", seen 2026-12-02): the rest goes in, and the fix reads half, saying why.
 mv "$f6rnp/plugin-host.dylib" "$f6rnp/plugin-host.away"
 f6rwhy="$(f6rdo --status 2>&1)"
-[ "$(f6rst)" = half ] && case "$f6rwhy" in *"Why: everything else is in place, but NotProton's plugin host is not installed"*"online"*"nested exception on signal stack"*"no NotProton release has the plugin host yet"*) true ;; *) false ;; esac \
-  && say ok "fh6 on 41303 without the plugin host: half, and the status names the host, what is lost, and that no release has it" \
+[ "$(f6rst)" = half ] && case "$f6rwhy" in *"Why: everything else is in place, but NotProton's plugin host is not installed"*"online"*"nested exception on signal stack"*"NotProton 1.3.0 and later have the plugin host"*) true ;; *) false ;; esac \
+  && say ok "fh6 on 41303 without the plugin host: half, and the status names the host, what is lost, and that NotProton has it from 1.3.0" \
   || say FAIL "fh6 rows: no host ($(f6rst), $(printf '%s' "$f6rwhy" | tr '\n' ' '))"
 f6rdo --install > "$f6r/install-nohost.log" 2>&1 && /usr/bin/grep -q "^note: not complete: NotProton's plugin host is not installed" "$f6r/install-nohost.log" \
   && [ "$(tail -1 "$f6r/install-nohost.log")" = installed ] && [ "$(f6rst)" = half ] \

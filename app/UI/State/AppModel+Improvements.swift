@@ -861,11 +861,7 @@ extension Model {
                 appManagementChecked = true
                 _ = await checkEnginePermissions(rows.filter { $0.target.app != nil && engineKept($0) })
             }
-            if padAvailable && !padWritten {
-                padWritten = true
-                let fresh = !PadStore.exists
-                setPad { if fresh { $0 = PadStore() } }
-            }
+            writePadOnce()
         }
     }
 
@@ -878,6 +874,7 @@ extension Model {
             }.value
             notProtonPlugins = states
             notProtonVersionLine = ver
+            writePadOnce()
         }
     }
 

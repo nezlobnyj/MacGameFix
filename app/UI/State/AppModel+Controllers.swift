@@ -12,7 +12,18 @@ extension Model {
         engineRows(.controls).contains { row in
             [.installed, .outdated].contains(row.state) && (engineBuilds.first { $0.build == row.target.build }?.files.keys
                 .contains { $0.hasSuffix("unix/winebus.so") } ?? false)
-        }
+        } || Self.padPlugin(notProtonPlugins)
+    }
+
+    nonisolated static func padPlugin(_ plugins: [(id: String, label: String, state: NotProtonPlugins.State)]?) -> Bool {
+        plugins?.contains { $0.id == RowsByGame.controls && [.inPlace, .behind].contains($0.state) } ?? false
+    }
+
+    func writePadOnce() {
+        guard padAvailable, !padWritten else { return }
+        padWritten = true
+        let fresh = !PadStore.exists
+        setPad { if fresh { $0 = PadStore() } }
     }
 
     func scanPad() { scan() }
