@@ -113,6 +113,8 @@ final class Model: ObservableObject {
     @Published var notProtonPlugins: [(id: String, label: String, state: NotProtonPlugins.State)] = []
     @Published var notProtonVersionLine: (text: String, warns: Bool)?
     @Published var notProtonPluginsMessage = ""
+    @Published var crossOverPluginStore = CrossOverPlugins.Store()
+    @Published var crossOverPluginsMessage = ""
     @Published var steamShortcuts: [SteamArtwork.Shortcut] = []
     @Published var pad = PadStore()
     @Published var padGames: [InstalledGame] = []

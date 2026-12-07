@@ -653,6 +653,21 @@ enum CoreUtilitiesTests {
                                              excludedGames: [], processSnapshot: idleSnapshot) { .off }
         precondition(!reqOff.suppress)
 
+        // 9. CrossOverPlugins cxbottle.conf block rendering & cleanup
+        let baseConf = "[EnvironmentVariables]\n\"D3DM_ENABLE_METALFX\" = \"1\"\n"
+        var cfg = CrossOverPlugins.BottleConfig()
+        cfg.rayTracingOff = true
+        cfg.frameRateCap = 60
+        cfg.cpuCores = 8
+        let rendered = CrossOverPlugins.renderBottleConfig(baseConf, config: cfg)
+        precondition(rendered.changed)
+        precondition(rendered.text.contains("\"D3DM_SUPPORT_DXR\" = \"0\""))
+        precondition(rendered.text.contains("\"D3DM_MAX_FPS\" = \"60\""))
+        precondition(rendered.text.contains("\"WINENCPU\" = \"8\""))
+        precondition(rendered.text.contains("\"D3DM_ENABLE_METALFX\" = \"1\""))
+        let cleared = CrossOverPlugins.renderBottleConfig(rendered.text, config: CrossOverPlugins.BottleConfig())
+        precondition(cleared.changed && !cleared.text.contains("D3DM_SUPPORT_DXR") && cleared.text.contains("D3DM_ENABLE_METALFX"))
+
         print("CoreUtilitiesTests passed.")
     }
 }

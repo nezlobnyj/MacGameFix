@@ -15,6 +15,7 @@ MGF_SWIFT_SOURCES=(
   "$HERE/Features/ShaderCache.swift"
   "$HERE/Features/AWDL.swift"
   "$HERE/Features/BackgroundLimit.swift"
+  "$HERE/Features/CrossOverPlugins.swift"
   "$HERE/Features/FSR4.swift"
   "$HERE/Features/Fans.swift"
   "$HERE/Features/PrefixRunner.swift"

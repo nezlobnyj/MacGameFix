@@ -287,6 +287,17 @@ lipo -create "$STAGE/libmgf-bglimit-x86_64.dylib" "$STAGE/libmgf-bglimit-arm64.d
   -output "$RES/bglimit/libmgf-bglimit.dylib"
 sign_helper "$RES/bglimit/libmgf-bglimit.dylib" io.github.macgamefix.bglimit
 
+echo "==> CrossOver plugin host"
+mkdir -p "$RES/plugin-host"
+for arch in x86_64 arm64; do
+  clang -O2 -Wall -Wextra -arch "$arch" -mmacosx-version-min=14.0 -dynamiclib \
+    -install_name "@rpath/libmgf-plugin-host.dylib" \
+    "$HERE/plugin-host/mgf-plugin-host.c" -framework CoreFoundation -o "$STAGE/libmgf-plugin-host-$arch.dylib"
+done
+lipo -create "$STAGE/libmgf-plugin-host-x86_64.dylib" "$STAGE/libmgf-plugin-host-arm64.dylib" \
+  -output "$RES/plugin-host/libmgf-plugin-host.dylib"
+sign_helper "$RES/plugin-host/libmgf-plugin-host.dylib" io.github.macgamefix.plugin-host
+
 echo "==> Info.plist"
 if [ -n "$UPDATES_BASE" ] && [ -n "$UPDATES_SECRET" ]; then
   echo "    a newer MacGameFix is asked of $UPDATES_BASE"

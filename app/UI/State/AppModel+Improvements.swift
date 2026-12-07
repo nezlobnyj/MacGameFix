@@ -914,4 +914,34 @@ extension Model {
             refreshNotProtonPlugins()
         }
     }
+
+    // MARK: - CrossOver Bottle Plugins & Codecs
+
+    func refreshCrossOverPlugins() {
+        Task {
+            let store = await Task.detached(priority: .utility) { CrossOverPlugins.loadStore() }.value
+            crossOverPluginStore = store
+        }
+    }
+
+    func applyCrossOverPlugins(bottle: URL?, config: CrossOverPlugins.BottleConfig) {
+        guard !busy else { return }
+        busy = true
+        crossOverPluginsMessage = ""
+        let catalogDir = resources
+        Task {
+            let msg = await Task.detached(priority: .utility) {
+                if let bottle {
+                    return CrossOverPlugins.apply(to: bottle, config: config, catalog: catalogDir)
+                } else {
+                    return CrossOverPlugins.applyToAllBottles(config: config, catalog: catalogDir)
+                }
+            }.value
+            let updated = await Task.detached(priority: .utility) { CrossOverPlugins.loadStore() }.value
+            busy = false
+            crossOverPluginStore = updated
+            crossOverPluginsMessage = msg
+            logEvent("CrossOver plugins: \(msg)")
+        }
+    }
 }

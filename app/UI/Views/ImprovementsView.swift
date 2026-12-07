@@ -448,17 +448,16 @@ struct RunnersView: View {
 
             ForEach(EnginePart.allCases) { part in ImprovementSection(part: part, model: model) }
 
-            // NotProton Plugins (2.0.0)
-            Section {
-                if let ver = model.notProtonVersionLine {
-                    Text(ver.text)
-                        .font(.caption)
-                        .foregroundStyle(ver.warns ? .orange : .secondary)
-                }
-                if model.notProtonPlugins.isEmpty {
-                    Text("NotProton is not installed (or has no plugins folder yet).")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
+            CrossOverPluginsSection(model: model)
+
+            // Optional NotProton Plugins (only shown when NotProton is installed)
+            if !model.notProtonPlugins.isEmpty {
+                Section {
+                    if let ver = model.notProtonVersionLine {
+                        Text(ver.text)
+                            .font(.caption)
+                            .foregroundStyle(ver.warns ? .orange : .secondary)
+                    }
                     ForEach(model.notProtonPlugins, id: \.id) { item in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -492,23 +491,24 @@ struct RunnersView: View {
                         Button("Refresh") { model.refreshNotProtonPlugins() }
                             .disabled(model.busy)
                     }
-                }
-                if !model.notProtonPluginsMessage.isEmpty {
-                    Text(model.notProtonPluginsMessage)
+                    if !model.notProtonPluginsMessage.isEmpty {
+                        Text(model.notProtonPluginsMessage)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } header: {
+                    ImprovementHeader(symbol: "puzzlepiece.extension", title: "NotProton Plugins",
+                                      summary: "Optional plugin rows for Steam Play via NotProton.")
+                } footer: {
+                    Text("Quit Steam and NotProton before installing or removing plugins.")
                         .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } header: {
-                ImprovementHeader(symbol: "puzzlepiece.extension", title: "NotProton Plugins",
-                                  summary: "In-memory Engine fixes, DualSense FEX controls, Opus/VP8/VP9 codecs, D3DMetal fixes, and panel rows for NotProton 1.3+.")
-            } footer: {
-                Text("Quit Steam and NotProton before installing or removing plugins. Standalone CrossOver.app keeps using the Wine Modules above.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .onAppear {
             if model.engineRows.isEmpty { model.scanEngine() }
+            model.refreshCrossOverPlugins()
             model.refreshNotProtonPlugins()
         }
         .sheet(isPresented: $supported) { SupportedPatchesSheet(games: model.games) }
@@ -555,12 +555,125 @@ struct ImprovementHeader: View {
     }
 }
 
+struct CrossOverPluginsSection: View {
+    @ObservedObject var model: Model
+    @State private var bottles: [URL] = []
+    @State private var selectedBottlePath: String = "*"
+    @State private var draft = CrossOverPlugins.BottleConfig()
+
+    private var selectedBottle: URL? {
+        guard selectedBottlePath != "*" else { return nil }
+        return bottles.first { $0.canonicalPath == selectedBottlePath }
+    }
+
+    var body: some View {
+        Section {
+            if bottles.isEmpty {
+                Text("No CrossOver bottles found.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Picker("Target bottle", selection: $selectedBottlePath) {
+                    Text("All CrossOver bottles (\(bottles.count))").tag("*")
+                    ForEach(bottles, id: \.canonicalPath) { bottle in
+                        Text(bottle.lastPathComponent).tag(bottle.canonicalPath)
+                    }
+                }
+                .onChange(of: selectedBottlePath) { _, newPath in
+                    if newPath == "*" {
+                        draft = bottles.first.map { CrossOverPlugins.config(for: $0, in: model.crossOverPluginStore) } ?? CrossOverPlugins.BottleConfig()
+                    } else if let b = bottles.first(where: { $0.canonicalPath == newPath }) {
+                        draft = CrossOverPlugins.config(for: b, in: model.crossOverPluginStore)
+                    }
+                }
+
+                ForEach(CrossOverPlugins.Plugin.allCases) { plugin in
+                    Toggle(isOn: Binding(
+                        get: { draft.enabledPlugins.contains(plugin.id) },
+                        set: { on in
+                            if on {
+                                if !draft.enabledPlugins.contains(plugin.id) { draft.enabledPlugins.append(plugin.id) }
+                            } else {
+                                draft.enabledPlugins.removeAll { $0 == plugin.id }
+                            }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plugin.title)
+                            Text(plugin.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(model.busy)
+                }
+
+                Toggle(isOn: $draft.gstCodecs) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Opus & VP8/VP9 video codecs")
+                        Text("Points GStreamer (GST_PLUGIN_PATH) at bundled Opus & VP8/VP9 decoders for cutscenes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(model.busy)
+
+                Toggle("Ray tracing off (D3DM_SUPPORT_DXR=0)", isOn: $draft.rayTracingOff)
+                    .disabled(model.busy)
+
+                Picker("Frame rate cap (D3DM_MAX_FPS)", selection: $draft.frameRateCap) {
+                    ForEach(CrossOverPlugins.fpsChoices, id: \.self) { fps in
+                        Text(fps == 0 ? "Uncapped" : "\(fps) FPS").tag(fps)
+                    }
+                }
+                .disabled(model.busy)
+
+                Picker("CPU cores (WINENCPU)", selection: $draft.cpuCores) {
+                    ForEach(CrossOverPlugins.cpuCoreChoices, id: \.self) { cores in
+                        Text(cores == 0 ? "All cores" : "\(cores) cores").tag(cores)
+                    }
+                }
+                .disabled(model.busy)
+
+                HStack {
+                    Button(selectedBottle == nil ? "Apply to All Bottles" : "Apply to \(selectedBottle!.lastPathComponent)") {
+                        model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy)
+                    Spacer()
+                    Button("Clear") {
+                        draft = CrossOverPlugins.BottleConfig()
+                        model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
+                    }
+                    .disabled(model.busy)
+                }
+            }
+            if !model.crossOverPluginsMessage.isEmpty {
+                Text(model.crossOverPluginsMessage)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            ImprovementHeader(symbol: "wand.and.stars", title: "CrossOver Bottle Plugins & Codecs",
+                              summary: "Runs NotProton's macOS plugins, Opus/VP8/VP9 codecs, and D3DMetal options natively in CrossOver bottles — no NotProton or Steam required.")
+        } footer: {
+            Text("Written into each bottle's cxbottle.conf via libmgf-plugin-host.dylib. Works automatically whether you launch from Arcane, CrossOver, or MacGameFix.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear {
+            Task {
+                let found = await Task.detached(priority: .utility) { Libraries.bottles() }.value
+                bottles = found
+                if selectedBottlePath == "*", let first = found.first {
+                    draft = CrossOverPlugins.config(for: first, in: model.crossOverPluginStore)
+                }
+            }
+        }
+    }
+}
+
 struct ImprovementSection: View {
     let part: EnginePart
     @ObservedObject var model: Model
 
     var body: some View {
-        let rows = model.engineRows(part)
+        let rows = model.engineRows(part).filter { !($0.target.app == nil && $0.state == .noModules) }
         let available = rows.filter { model.engineSelectable($0) }
         Section {
             if rows.isEmpty {
