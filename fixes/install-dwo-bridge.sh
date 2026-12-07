@@ -13,6 +13,7 @@
 #
 #   install-dwo-bridge.sh <game folder>            install
 #   install-dwo-bridge.sh <game folder> --restore  remove
+#   install-dwo-bridge.sh <...> --install --plugin   install, loaded by NotProton (game-fix-row.sh)
 #   install-dwo-bridge.sh <game folder> --status   report what is in place
 #
 # <game folder> is the one holding DWORIGINS.exe or WoLong.exe, e.g.
@@ -23,8 +24,8 @@
 # D3D11 device and present it with a D3D12 renderer, which is the shape this
 # was written for.
 #
-# This presents frames, it does not decode them. DYNASTY WARRIORS needs a
-# container the engine can open -- see the wiki -- and an earlier
+# This presents frames, it does not decode them. Both titles need a
+# container the engine can open, WebM -- see the wiki -- and an earlier
 # version of this file said it needed CrossOver patched with winevideo, which
 # was withdrawn: both builds decode VP9 identically and what stable lacks is a
 # WebM demuxer.
@@ -48,6 +49,7 @@
 # MGVF-GAME: DYNASTY WARRIORS: ORIGINS | DWORIGINS.exe | 
 # MGVF-GAME: Wo Long: Fallen Dynasty | WoLong.exe | 
 # MGVF-WHY: The player needs D3D11 video interfaces D3DMetal lacks, and the decoded frame carried across to its D3D12 renderer.
+# MGVF-WAYS: folder plugin
 
 set -euo pipefail
 
@@ -59,7 +61,7 @@ EXPORTS="$HERE/pe.pl"
 # our file apart from Intel's.
 MARKER='dwo-video-bridge.log'
 
-usage() { sed -n '3,26p' "$0" >&2; exit 1; }
+usage() { sed -n '3,27p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 
 GAME="$1"
@@ -106,6 +108,18 @@ status() {
   else echo absent
   fi
 }
+
+# TWO WAYS IN. Beside the game, as this script has always put it: everywhere, and the only way on
+# CrossOver. Or loaded by NotProton's "Game fix" row, with none of the fix's code in the game's
+# folder (--plugin or MGVF_FIX_WAY=plugin; --folder names the other), so that a file verification
+# or a game update in Steam leaves the fix alone. game-fix-row.sh does that part, and says where
+# it can be done; an install that names no way keeps the one in place. The files it uses are
+# named here: the app carries what its installers name.
+GFR_PARTS=("$HERE/notproton-plugins.sh" "$HERE/np-plugin-shared.conf" "$HERE/np-plugin-game-fix.conf"
+           "$HERE/mgf-game-fixes.dll" "$HERE/steam-launch-options.pl")
+. "$HERE/game-fix-row.sh"
+gfr_setup "$GAME" "DWORIGINS.exe,WoLong.exe" "$PROXY"
+gfr_main "$0" "$MODE" "${3:-}" "$GAME"
 
 case "$MODE" in
 --status)
@@ -251,8 +265,9 @@ case "$MODE" in
   echo "installed — the cutscenes should play"
   # Not "patched with winevideo", which this said long after the header above
   # withdrew it: what an engine needs is to open a WebM. CrossOver Preview 27
-  # does that itself (measured 2026-10-14); stable 26.3 needs the demuxer staged.
-  echo "DYNASTY WARRIORS needs a CrossOver that opens WebM: Preview 27 as it ships, or 26.3 with the codec staged"
+  # does that itself (measured 2026-10-14 for DYNASTY WARRIORS, 2026-12-01 for Wo
+  # Long, whose clips are WebM too); stable 26.3 needs the demuxer staged.
+  echo "both games' videos are WebM: they need a CrossOver that opens it, Preview 27 as it ships, or 26.3 with the codec staged"
   echo "a log is written to the bottle's C:\\${MARKER} on each launch"
   ;;
 

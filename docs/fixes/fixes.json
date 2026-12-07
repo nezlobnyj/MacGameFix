@@ -27,8 +27,8 @@
           "language": "c",
           "startLine": 456,
           "endLine": 491,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/ue5-media-fix.c#L456-L491",
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L456-L491",
           "code": "static HRESULT WINAPI my_GetOutputAvailableType(void *self, DWORD stream,\n                                                DWORD index, void **type)\n{\n    HRESULT hr = real_GetOutputAvailableType(self, stream, index, type);\n    if (SUCCEEDED(hr) && type && *type)\n    {\n        GUID sub;\n        if (type_subtype(*type, &sub))\n        {\n            char label[32];\n            snprintf(label, sizeof(label), \"offers type %lu\", index);\n            describe_subtype(label, &sub);\n\n            if (restore_nv12 && !IsEqualGUID(&sub, &guid_MFVideoFormat_NV12))\n            {\n                static LONG said;\n                if (type_set_subtype(*type, &guid_MFVideoFormat_NV12))\n                {\n                    if (InterlockedIncrement(&said) == 1)\n                        logf_(\"  -> relabelled as NV12, which is what Electra \"\n                              \"requires and what winegstreamer censored\");\n                }\n                else if (InterlockedIncrement(&said) == 1)\n                    logf_(\"  -> could NOT relabel to NV12\");\n            }\n        }\n        else\n            logf_(\"  offers type %lu (subtype unreadable)\", index);\n    }\n    else if (hr == 0xC00D36B9L)   /* MF_E_NO_MORE_TYPES */\n        logf_(\"  ...that is all it offers (%lu total). The game picks from \"\n              \"this list, and stops here if none will do.\", index);\n    else\n        logf_(\"GetOutputAvailableType(%lu) -> 0x%08lx\", index, hr);\n    return hr;\n}"
         },
         {
@@ -36,11 +36,11 @@
           "symbol": "force_electra_software",
           "note": "Sets Electra.Win.H264UseOldOutputPath, found by its own name rather than by an address, so Electra takes its CPU buffer path and never the D3D one.",
           "language": "c",
-          "startLine": 1284,
-          "endLine": 1376,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/ue5-media-fix.c#L1284-L1376",
-          "code": "static void force_electra_software(void)\n{\n    BYTE *base = (BYTE *)GetModuleHandleA(NULL);\n    int done = 0;\n    if (electra_sw_forced || !base) return;\n    electra_sw_forced = TRUE;\n\n    read_switches();\n    logf_(\"putting Electra on its old output path\");\n\n    /* The two IsSoftware call sites used to be patched here, by address.\n     *\n     * They are gone, and nothing is read off a disassembly any more. The\n     * software path comes from the engine instead: winegstreamer patch 0006,\n     * carried from winevideo, stops advertising MF_SA_D3D_AWARE on macOS, so\n     * Electra never builds a D3D11 device and answers its own IsSoftware()\n     * honestly. That is in the engine this project ships and it does not move\n     * when the game does.\n     *\n     * Those addresses broke three times in sixteen days -- 2026-08-24,\n     * 08-31 and 09-08 -- and each time they took the console variable down\n     * with them, because the check refused before reaching it. The variable is\n     * found by name and never needed the addresses at all; that coupling was\n     * the actual defect, and this is where it ends.\n     *\n     * Measured 2026-09-09 on UE5-CL-408709: with the variable set and no byte\n     * patched anywhere, the video plays. Without the variable the title\n     * crashes in the D3D path, EXCEPTION_ACCESS_VIOLATION reading 0x0 -- so\n     * patch 0006 alone is not enough and the variable below is load-bearing. */\n\n    /* The console variable is a pointer read from a fixed address and written\n     * through -- a wild write on any build but the one it was read from, and\n     * that build is gone. Left alone until it is found the same way the calls\n     * were. */\n    /* The values live at object + 0x50, and that was read off the vtable\n     * rather than guessed.\n     *\n     * What the fixed address holds in this build is an IConsoleVariable, not\n     * the two plain ints the old code wrote -- its first qword is a pointer\n     * into .rdata, so writing 1 at offset zero would destroy the vtable and\n     * produce exactly the null dereference this afternoon was spent chasing.\n     *\n     * Its vtable says where the data is. Slot 12 is `lea rax,[rcx+0x50] ; ret`\n     * -- AsVariableInt returning the embedded TConsoleVariableData<int32> --\n     * and slot 8 is `mov al,1 ; ret`, which is the \"this is an int variable\"\n     * answer. So the two int32s the old build had at offset zero are at 0x50\n     * here, and the old write is right about what to set and wrong only about\n     * where.\n     *\n     * Read before writing anyway: the default is 0, so anything else means\n     * this is not what it is thought to be, and then nothing is touched. */\n    {\n        void **slot = find_cvar_slot(base);\n        void *obj;\n        if (!slot)\n        {\n            /* There is no falling back to a remembered address any more. What\n             * made that safe was the call-site check proving this was the build\n             * the address came from, and that check is gone. A remembered\n             * address on a build it was not read from is a wild write. */\n            logf_(\"  the console variable was not found by name -- doing nothing\");\n            return;\n        }\n        obj = *slot;\n        if (!obj)\n        {\n            logf_(\"  console variable not registered yet\");\n        }\n        else\n        {\n            int *values = (int *)((BYTE *)obj + CVAR_VALUES_OFFSET);\n            logf_(\"  console variable at %p, values at +0x%X currently [%d, %d]\",\n                  obj, (unsigned)CVAR_VALUES_OFFSET, values[0], values[1]);\n            if (!opt_cvar)\n                logf_(\"    left at [%d, %d], by switch -- Electra keeps whichever \"\n                      \"output path it chooses for itself\", values[0], values[1]);\n            else if (values[0] == 0 && values[1] == 0)\n            {\n                values[0] = 1;\n                values[1] = 1;\n                cvar_ready = TRUE;\n                logf_(\"    set to 1 -- Electra takes the old CPU buffer path, \"\n                      \"which stores the sample instead of querying for a D3D \"\n                      \"resource that is not there\");\n            }\n            else\n                logf_(\"    left alone: the default for this variable is 0, so \"\n                      \"this is not the field it is thought to be\");\n        }\n    }\n\n    if (!done) logf_(\"nothing was patched\");\n}"
+          "startLine": 1338,
+          "endLine": 1412,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L1338-L1412",
+          "code": "static void force_electra_software(void)\n{\n    BYTE *base = (BYTE *)GetModuleHandleA(NULL);\n    int done = 0;\n    if (electra_sw_forced || !base) return;\n    electra_sw_forced = TRUE;\n\n    read_switches();\n    logf_(\"putting Electra on its old output path\");\n\n    /* The two IsSoftware call sites used to be patched here, by address.\n     *\n     * They are gone, and nothing is read off a disassembly any more. The\n     * software path comes from the engine instead: winegstreamer patch 0006,\n     * carried from winevideo, stops advertising MF_SA_D3D_AWARE on macOS, so\n     * Electra never builds a D3D11 device and answers its own IsSoftware()\n     * honestly. That is in the engine this project ships and it does not move\n     * when the game does.\n     *\n     * Those addresses broke three times in sixteen days -- 2026-08-24,\n     * 08-31 and 09-08 -- and each time they took the console variable down\n     * with them, because the check refused before reaching it. The variable is\n     * found by name and never needed the addresses at all; that coupling was\n     * the actual defect, and this is where it ends.\n     *\n     * Measured 2026-09-09 on UE5-CL-408709: with the variable set and no byte\n     * patched anywhere, the video plays. Without the variable the title\n     * crashes in the D3D path, EXCEPTION_ACCESS_VIOLATION reading 0x0 -- so\n     * patch 0006 alone is not enough and the variable below is load-bearing. */\n\n    /* The console variable is a pointer read from a fixed address and written\n     * through -- a wild write on any build but the one it was read from, and\n     * that build is gone. Left alone until it is found the same way the calls\n     * were. */\n    /* The values live at object + 0x50, and that was read off the vtable\n     * rather than guessed.\n     *\n     * What the fixed address holds in this build is an IConsoleVariable, not\n     * the two plain ints the old code wrote -- its first qword is a pointer\n     * into .rdata, so writing 1 at offset zero would destroy the vtable and\n     * produce exactly the null dereference this afternoon was spent chasing.\n     *\n     * Its vtable says where the data is. Slot 12 is `lea rax,[rcx+0x50] ; ret`\n     * -- AsVariableInt returning the embedded TConsoleVariableData<int32> --\n     * and slot 8 is `mov al,1 ; ret`, which is the \"this is an int variable\"\n     * answer. So the two int32s the old build had at offset zero are at 0x50\n     * here, and the old write is right about what to set and wrong only about\n     * where.\n     *\n     * Read before writing anyway: the default is 0, so anything else means\n     * this is not what it is thought to be, and then nothing is touched. */\n    {\n        void **slot = find_cvar_slot(base);\n        void *obj;\n        if (!slot)\n        {\n            /* There is no falling back to a remembered address any more. What\n             * made that safe was the call-site check proving this was the build\n             * the address came from, and that check is gone. A remembered\n             * address on a build it was not read from is a wild write. */\n            logf_(\"  the console variable was not found by name -- doing nothing\");\n            return;\n        }\n        obj = *slot;\n        if (!obj)\n        {\n            logf_(\"  console variable not registered yet -- looked at again until it is\");\n            InterlockedExchangePointer((void *volatile *)&cvar_pending, slot);\n        }\n        else\n            set_cvar(obj);\n    }\n\n    if (!done && !cvar_pending) logf_(\"nothing was patched\");\n}"
         }
       ],
       "cause": "Electra plays the H.264 video through a Media Foundation decoder that offers no NV12 on CrossOver, so the picture never reaches the screen.",
@@ -50,6 +50,58 @@
       "crossover": "Stable 26.3, on an engine carrying **winevideo**'s `winegstreamer`. A plain 26.3 stalls after two frames",
       "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Beast-of-Reincarnation.md",
       "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "Buckshot Roulette",
+      "installer": "install-buckshot-fix.sh",
+      "scope": "folder",
+      "executable": "Buckshot Roulette.exe",
+      "carrierDirectory": "Buckshot Roulette_windows",
+      "alsoRuns": [],
+      "summary": "Square tiles of the picture flicker black, and the sound crackles. The game is Godot on Vulkan: the fix stops it using GPU operations that Metal gets wrong, as Godot's own Mac build does, and has it keep its whole sound buffer full. Any graphics backend.",
+      "page": "legacy/wiki/Buckshot-Roulette.md",
+      "installs": [
+        "pe.pl",
+        "steam_api64-buckshot.dll"
+      ],
+      "builtFrom": [
+        "godot-crossover-fix.c"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [],
+      "excerpts": [
+        {
+          "file": "fixes/godot-crossover-fix.c",
+          "symbol": "hide_fragment_subgroups",
+          "note": "Takes the fragment stage out of the subgroup stages Vulkan reports on an Apple GPU, so Godot compiles its light-cluster shader as its own macOS build does.",
+          "language": "c",
+          "startLine": 170,
+          "endLine": 189,
+          "commit": "9401f9503889ee2e267720de1b39a7faa3e9107a",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/9401f9503889ee2e267720de1b39a7faa3e9107a/fixes/godot-crossover-fix.c#L170-L189",
+          "code": "static void hide_fragment_subgroups(void *props)\n{\n    PropertiesHead *head = (PropertiesHead *)props;\n    VkBaseOutStructure *s;\n\n    if (!head || head->vendorID != APPLE_VENDOR_ID) return;\n    for (s = (VkBaseOutStructure *)head->pNext; s; s = s->pNext)\n    {\n        unsigned int *stages = NULL;\n        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)\n            stages = &((VkPhysicalDeviceSubgroupProperties *)s)->supportedStages;\n        else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)\n            stages = &((Vulkan11PropertiesHead *)s)->subgroupSupportedStages;\n        if (!stages || !(*stages & VK_SHADER_STAGE_FRAGMENT_BIT)) continue;\n        if (InterlockedExchange(&logged_once, 1) == 0)\n            logf_(\"subgroup stages 0x%x -> 0x%x (fragment hidden, Apple GPU 0x%04x)\",\n                  *stages, *stages & ~VK_SHADER_STAGE_FRAGMENT_BIT, head->deviceID);\n        *stages &= ~VK_SHADER_STAGE_FRAGMENT_BIT;\n    }\n}"
+        },
+        {
+          "file": "fixes/godot-crossover-fix.c",
+          "symbol": "hook_Activate",
+          "note": "Refuses IAudioClient3, so Godot's WASAPI driver opens IAudioClient and keeps its whole buffer full instead of a single 10 ms period.",
+          "language": "c",
+          "startLine": 273,
+          "endLine": 284,
+          "commit": "9401f9503889ee2e267720de1b39a7faa3e9107a",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/9401f9503889ee2e267720de1b39a7faa3e9107a/fixes/godot-crossover-fix.c#L273-L284",
+          "code": "static HRESULT STDMETHODCALLTYPE hook_Activate(void *self, const GUID *iid, DWORD ctx,\n                                               void *params, void **out)\n{\n    if (iid && memcmp(iid, &IID_IAudioClient3_, sizeof(GUID)) == 0)\n    {\n        if (out) *out = NULL;\n        if (InterlockedIncrement(&refused_ac3) == 1)\n            logf_(\"IAudioClient3 refused: the game falls back to IAudioClient and a full buffer\");\n        return E_NOINTERFACE;\n    }\n    return real_Activate(self, iid, ctx, params, out);\n}"
+        }
+      ],
+      "symptom": "Square tiles of the 3D view flicker black or dark at random; everything the game plays crackles",
+      "cause": "Subgroup operations in a fragment shader, which Metal gets wrong; a sound buffer one period long, which CoreAudio drains faster",
+      "fix": "Hide fragment-stage subgroups from the game; refuse `IAudioClient3`, so Godot opens `IAudioClient`",
+      "backend": "**Vulkan**, any D3D backend: Godot 4.1.1 (custom build) on Forward+, through winevulkan and MoltenVK 1.2.10",
+      "crossover": "Stock 26.3.0.39832, through NotProton (2026-12-01), M5 Pro, Steam build 16736575",
+      "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Buckshot-Roulette.md",
+      "graphicsBackend": null,
       "gptk": null,
       "notNeededFromGptk": null
     },
@@ -182,10 +234,10 @@
           "symbol": "my_create",
           "note": "When Media Foundation refuses a video (VC-1 in ASF, which no CrossOver decodes), the stream is handed to the fix's own ASF reader instead.",
           "language": "c",
-          "startLine": 109,
-          "endLine": 125,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/mf-reader-fallback.c#L109-L125",
+          "startLine": 110,
+          "endLine": 126,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/mf-reader-fallback.c#L110-L126",
           "code": "static HRESULT WINAPI my_create(void *stream, void *attrs, void **reader)\n{\n    static LONG calls, ours;\n    HRESULT hr = real_create(stream, attrs, reader);\n    LONG n = InterlockedIncrement(&calls);\n    if (n == 1) logf_(\"MFCreateSourceReaderFromByteStream -> 0x%08lx (first call)\", hr);\n    if (FAILED(hr) && stream && reader && load_asf_reader_())\n    {\n        HRESULT mine = asf_reader_create(stream, attrs, reader);\n        LONG k = InterlockedIncrement(&ours);\n        if (k <= 5 || FAILED(mine))\n            logf_(\"Media Foundation refused a stream (0x%08lx); our ASF reader -> 0x%08lx (%ld so far)\",\n                  hr, mine, k);\n        if (SUCCEEDED(mine)) hr = mine;\n    }\n    return hr;\n}"
         }
       ],
@@ -223,10 +275,10 @@
           "symbol": "d3d12_open_shared_handle",
           "note": "The D3D12 renderer opens the handle of a frame decoded on the D3D11 device; the bridge answers with a texture on the game's own device that carries the frame across.",
           "language": "c",
-          "startLine": 2163,
-          "endLine": 2215,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L2163-L2215",
+          "startLine": 2164,
+          "endLine": 2216,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L2164-L2216",
           "code": "static HRESULT WINAPI d3d12_open_shared_handle(void *self, HANDLE handle,\n                                               REFIID iid, void **out)\n{\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"D3D12 OpenSharedHandle %p %s%s\", handle, guid_text_(iid),\n                  handle == BRIDGE_HANDLE ? \"   << ours\" : \"\");\n    }\n    if (handle == BRIDGE_HANDLE)\n    {\n        HRESULT hr;\n        if (!out) return E_INVALIDARG;\n        *out = NULL;\n        if (!IsEqualGUID(iid, &IID_ID3D12Resource)) return E_NOINTERFACE;\n\n        EnterCriticalSection(&frame_lock);\n        /* A new clip of another size: the game has made a new texture and is\n         * opening it now, so this is the one moment the bridge can change size.\n         * Handing back the old one leaves the game drawing from a texture no\n         * frame of this clip can be written into. */\n        if (bridge_texture && frame_width && frame_height &&\n            (texture_width != frame_width || texture_height != frame_height))\n        {\n            logf_(\"bridge: the game opens a %ux%u clip on a %ux%u bridge; rebuilding\",\n                  frame_width, frame_height, texture_width, texture_height);\n            bridge_destroy();\n        }\n        if (!bridge_texture && frame_width && frame_height)\n        {\n            /*\n             * The size the game asked to share, when it said one.\n             *\n             * The handle it passes belongs to a texture it created itself, and\n             * what comes back has to describe that texture -- not the clip.\n             * Kingdom Hearts shares a 2048x1080 surface to carry a 1920x1080\n             * frame, so a texture built to the clip's size is the wrong\n             * resource under the same handle, and what the game copies out of\n             * it is not a picture.\n             */\n            bridge_create((ID3D12Device *)self, frame_width, frame_height);\n        }\n        hr = bridge_texture ? S_OK : E_FAIL;\n        if (bridge_texture)\n        {\n            ID3D12Resource_AddRef(bridge_texture);\n            *out = bridge_texture;\n        }\n        LeaveCriticalSection(&frame_lock);\n        return hr;\n    }\n    return real_open_shared_handle(self, handle, iid, out);\n}"
         },
         {
@@ -234,10 +286,10 @@
           "symbol": "res_get_shared_handle",
           "note": "On the D3D11 side IDXGIResource::GetSharedHandle returns E_NOTIMPL; the bridge hands out a handle of its own that the D3D12 side recognises.",
           "language": "c",
-          "startLine": 1863,
-          "endLine": 1884,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1863-L1884",
+          "startLine": 1864,
+          "endLine": 1885,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1864-L1885",
           "code": "static HRESULT WINAPI res_get_shared_handle(void *self, HANDLE *handle)\n{\n    HRESULT hr = real_res_get_shared_handle(self, handle);\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"GetSharedHandle -> 0x%08lx%s\", (unsigned long)hr,\n                  (FAILED(hr) && d3d12_bridge_armed) ? \"   (answering BRIDGE_HANDLE)\" : \"\");\n    }\n    /*\n     * Only invent a handle if the side that can recognise it is armed.\n     *\n     * BRIDGE_HANDLE is meaningful to d3d12_open_shared_handle and to nothing\n     * else. Handing it out while that hook is missing turns a clean failure --\n     * the game learns it cannot share, and says so -- into a real D3D12 device\n     * dereferencing 0xD3D12B21D. Nioh 3 crashed exactly that way, because its\n     * D3D12 arrives through Streamline and the hook had not been placed there\n     * yet. Reporting the original failure is the safe answer.\n     */\n    if (FAILED(hr) && handle && d3d12_bridge_armed) { *handle = BRIDGE_HANDLE; return S_OK; }\n    return hr;\n}"
         }
       ],
@@ -252,13 +304,315 @@
       "notNeededFromGptk": null
     },
     {
+      "title": "EA SPORTS FC 27",
+      "installer": "install-fc27-live-editor.sh",
+      "scope": "prefix",
+      "executable": "FC27.exe",
+      "carrierDirectory": "",
+      "alsoRuns": [],
+      "summary": "The Steam copy only starts on a Mac with FC 27 Live Editor in it, a mod tool you download and provide: EA AntiCheat's launcher starts nothing here, and the game closed the moment the editor's window went in. This asks you for your Live Editor folder and copies it, gives the game, alone, the Windows function its activation asks for, loads a library that lets its Direct3D hooks work on D3DMetal and makes Steam's Play start the game with it. Offline, without EA AntiCheat or online modes. NotProton with CrossOver Preview 41303 (Rosetta) only. AT YOUR OWN RISK: MacGameFix does not answer for failures in the game, its saves, its mods or your account.",
+      "page": null,
+      "testing": "Mathias Kowoll",
+      "installs": [
+        "bottles.sh",
+        "fc27-le-play.sh",
+        "fc27-le-run.cmd",
+        "mgf-engine.dylib",
+        "notproton-plugins.sh",
+        "np-plugin-fc27-live-editor.conf",
+        "np-plugin-shared.conf",
+        "steam-launch-options.pl"
+      ],
+      "builtFrom": [
+        "d3dmetal-hookable/mgf-d3dmetal-hookable.c",
+        "d3dmetal-hookable/check.c",
+        "build-d3dmetal-hookable.sh",
+        "engine/package-family/mgf-package-family.c",
+        "engine/package-family/check.c",
+        "engine/mgf-engine.c",
+        "engine/mgf_hooks.h",
+        "build-engine.sh"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "xAranaktu",
+          "url": "https://github.com/xAranaktu/FC-27-Live-Editor",
+          "note": "FC 27 Live Editor, the mod tool the game starts with. Each player downloads it from its author and gives the install its folder; it is not part of MacGameFix and is not downloaded by it."
+        },
+        {
+          "name": "xAranaktu",
+          "url": "https://github.com/xAranaktu/FIFASquadFileDownloader",
+          "note": "FIFASquadFileDownloader (MIT), whose squad unpacker and saved-file layout fc27-squads.pl ports to add EA's newest squads at each Play."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/engine/package-family/mgf-package-family.c",
+          "symbol": null,
+          "note": "Once kernel32.dll is mapped in the game's process, its export directory stays where it is and gets new arrays with one more name, in its sorted place; the function is a few instructions outside the directory, so Wine does not take it for a forward to another DLL.",
+          "language": "c",
+          "startLine": 137,
+          "endLine": 209,
+          "commit": "5af97714182bbac3968a214dc666b8188646f2f8",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5af97714182bbac3968a214dc666b8188646f2f8/fixes/engine/package-family/mgf-package-family.c#L137-L209",
+          "code": "static void add_name(uint8_t *base, uint32_t image_size, struct export_directory *d) {\n    const uint32_t *names = rva(base, d->address_of_names);\n    const uint16_t *ordinals = rva(base, d->address_of_name_ordinals);\n    const uint32_t *functions = rva(base, d->address_of_functions);\n    uint32_t n = d->number_of_names, f = d->number_of_functions, at = 0;\n\n    // Where the name goes in the sorted list; nothing to do when it is there already.\n    while (at < n) {\n        int c = strcmp(rva(base, names[at]), NAME);\n        if (!c) {\n            api->log(TAG, \"kernel32.dll already has %s, left as it is\", NAME);\n            return;\n        }\n        if (c > 0) break;\n        at++;\n    }\n    if (f >= 0xffff) {\n        api->log(TAG, \"kernel32.dll has %u functions, no ordinal left for one more, not added\", f);\n        return;\n    }\n\n    size_t code = (sizeof(FUNCTION) + 15) & ~(size_t)15;\n    size_t size = code + (f + 1) * 4 + (n + 1) * 4 + (n + 1) * 2 + sizeof(NAME);\n    uint8_t *room = room_near(base, image_size, size);\n    if (!room) {\n        api->log(TAG, \"no memory free within 4 GB above kernel32.dll, %s not added\", NAME);\n        return;\n    }\n    uint8_t *p = room;\n    memcpy(p, FUNCTION, sizeof(FUNCTION));\n    uint32_t *new_functions = (uint32_t *)(p += code);\n    uint32_t *new_names = (uint32_t *)(p += (f + 1) * 4);\n    uint16_t *new_ordinals = (uint16_t *)(p += (n + 1) * 4);\n    char *name = (char *)(p += (n + 1) * 2);\n    memcpy(name, NAME, sizeof(NAME));\n    #define RVA_OF(x) ((uint32_t)((uint8_t *)(x) - base))\n\n    memcpy(new_functions, functions, f * 4);\n    new_functions[f] = RVA_OF(room);\n    memcpy(new_names, names, at * 4);\n    memcpy(new_ordinals, ordinals, at * 2);\n    new_names[at] = RVA_OF(name);\n    new_ordinals[at] = (uint16_t)f;\n    memcpy(new_names + at + 1, names + at, (n - at) * 4);\n    memcpy(new_ordinals + at + 1, ordinals + at, (n - at) * 2);\n\n    // The function's page runs; the arrays on it are only read.\n    void *addr = room;\n    size_t len = size;\n    uint32_t old;\n    if (protect(CURRENT_PROCESS, &addr, &len, PAGE_EXECUTE_READ, &old)) {\n        api->log(TAG, \"the new function's memory could not be made executable, %s not added\", NAME);\n        return;\n    }\n\n    addr = d;\n    len = sizeof(*d);\n    if (protect(CURRENT_PROCESS, &addr, &len, PAGE_READWRITE, &old)) {\n        api->log(TAG, \"kernel32.dll's export directory could not be written, %s not added\", NAME);\n        return;\n    }\n    d->address_of_functions = RVA_OF(new_functions);\n    d->address_of_name_ordinals = RVA_OF(new_ordinals);\n    d->address_of_names = RVA_OF(new_names);\n    d->number_of_functions = f + 1;\n    d->number_of_names = n + 1;\n    addr = d;\n    len = sizeof(*d);\n    protect(CURRENT_PROCESS, &addr, &len, old, &old);\n    #undef RVA_OF\n    api->log(TAG, \"kernel32.dll at %p: %s added, ordinal %u, the function at %p\", (void *)base, NAME,\n             d->base + f, (void *)room);\n}"
+        },
+        {
+          "file": "fixes/d3dmetal-hookable/mgf-d3dmetal-hookable.c",
+          "symbol": null,
+          "note": "A D3DMetal method is a 16-byte stub that jumps through the pointer behind it, which an inline hook copies wrong. The same 16 bytes become mov rax, method; jmp rax, which can be copied anywhere. Through mprotect and an ordinary store, so that Rosetta drops its translation of the old stub.",
+          "language": "c",
+          "startLine": 104,
+          "endLine": 119,
+          "commit": "5ac18177dcf4702ee6bf84fc0793743265694863",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5ac18177dcf4702ee6bf84fc0793743265694863/fixes/d3dmetal-hookable/mgf-d3dmetal-hookable.c#L104-L119",
+          "code": "static int rewrite(uint64_t at, uint64_t method) {\n  uint8_t code[16] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0, 0xCC, 0xCC, 0xCC, 0xCC };\n  memcpy(code + 2, &method, 8);\n  long page = sysconf(_SC_PAGESIZE);\n  void *start = (void *)(uintptr_t)(at & ~(uint64_t)(page - 1));\n  // Through mprotect and an ordinary store, never mach_vm_write: Rosetta has to see both, or it\n  // goes on running its translation of the old stub. What the kernel says of the page cannot\n  // be given back afterwards: Rosetta keeps a page it has translated read-only on its side to\n  // catch such stores, so a stub in use reads \"not writable\" there whatever Wine asked for.\n  // A page D3DMetal fills with code as it goes is readable, writable and executable to the\n  // program already; asking for that again changes nothing for it.\n  if (mprotect(start, page, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;\n  if (memcmp((void *)(uintptr_t)at, OLD, 8) || memcmp((void *)(uintptr_t)(at + 8), &method, 8)) return 0;\n  _mm_storeu_si128((__m128i *)(uintptr_t)at, _mm_loadu_si128((const __m128i *)code));\n  return 1;\n}"
+        },
+        {
+          "file": "fixes/d3dmetal-hookable/mgf-d3dmetal-hookable.c",
+          "symbol": null,
+          "note": "The stubs are looked for in the memory where Wine keeps DLLs, and only those whose pointer lands inside D3DMetal are taken. A page that has run shows as read-only to the kernel under Rosetta, so writable is not asked for.",
+          "language": "c",
+          "startLine": 121,
+          "endLine": 156,
+          "commit": "5ac18177dcf4702ee6bf84fc0793743265694863",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5ac18177dcf4702ee6bf84fc0793743265694863/fixes/d3dmetal-hookable/mgf-d3dmetal-hookable.c#L121-L156",
+          "code": "static unsigned scan(double *seconds, unsigned long *bytes) {\n  static uint8_t buf[1 << 20];\n  struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);\n  unsigned found = 0; *bytes = 0;\n  mach_vm_address_t addr = LOW;\n  while (addr < HIGH) {\n    mach_vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;\n    mach_port_t object = MACH_PORT_NULL;\n    if (mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS) break;\n    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);\n    if (addr >= HIGH) break;\n    // The stubs are in a DLL's .data. Once one has run, the kernel shows its page as readable and\n    // executable only (Rosetta's doing, see rewrite), so that is looked at too; constants are not.\n    if ((info.protection & VM_PROT_READ) && (info.protection & (VM_PROT_WRITE | VM_PROT_EXECUTE))) {\n      for (mach_vm_size_t off = 0; off < size; off += sizeof buf) {\n        mach_vm_size_t want = size - off < sizeof buf ? size - off : sizeof buf, got = 0;\n        if (mach_vm_read_overwrite(mach_task_self(), addr + off, want, (mach_vm_address_t)(uintptr_t)buf, &got) != KERN_SUCCESS) continue;\n        *bytes += got;\n        for (mach_vm_size_t i = 0; i + 16 <= got; i += 16) {\n          if (buf[i] != 0x66 || memcmp(buf + i, OLD, 8)) continue;\n          uint64_t method; memcpy(&method, buf + i + 8, 8);\n          const char *symbol;\n          if (!in_d3dmetal(method, &symbol)) continue;\n          if (!rewrite(addr + off + i, method)) continue;\n          found++; total++;\n          if (strstr(symbol, \"SwapChain4_Present\") || strstr(symbol, \"ExecuteCommandLists\") || strstr(symbol, \"ResizeBuffers\"))\n            say(\"stub at 0x%llx -> %s (0x%llx)\", (unsigned long long)(addr + off + i), symbol, (unsigned long long)method);\n        }\n      }\n    }\n    addr += size;\n  }\n  clock_gettime(CLOCK_MONOTONIC, &b);\n  *seconds = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) / 1e9;\n  return found;\n}"
+        },
+        {
+          "file": "fixes/install-fc27-live-editor.sh",
+          "symbol": null,
+          "note": "Live Editor is the player's to provide: from MacGameFix's window the install asks for its folder with macOS's folder chooser, every time, which is also how a new version goes in.",
+          "language": "bash",
+          "startLine": 208,
+          "endLine": 214,
+          "commit": "5261160a5a2f8dd275ad7aff44ecebc331f1f02a",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5261160a5a2f8dd275ad7aff44ecebc331f1f02a/fixes/install-fc27-live-editor.sh#L208-L214",
+          "code": "ask_folder() {\n  local prompt=\"Choose your FC 27 Live Editor folder: the one that holds Launcher.exe and FCLiveEditor.DLL.\"\n  editor_ok && prompt=\"$prompt Cancel keeps the Live Editor already in use.\"\n  if [ -n \"${MGVF_CHOOSER:-}\" ]; then \"$MGVF_CHOOSER\" \"$prompt\" 2>/dev/null || true; return 0; fi\n  /usr/bin/osascript -e 'on run argv' -e 'try' -e 'return POSIX path of (choose folder with prompt (item 1 of argv))' \\\n    -e 'on error' -e 'return \"\"' -e 'end try' -e 'end run' \"$prompt\" 2>/dev/null || true\n}"
+        },
+        {
+          "file": "fixes/fc27-le-play.sh",
+          "symbol": null,
+          "note": "Live Editor's launcher injects 100 ms after the game appears, and at that the game hung at \"Injecting\" in 2 starts of 10. Its own setting is raised to 1000 ms; a longer one the player set is kept.",
+          "language": "bash",
+          "startLine": 65,
+          "endLine": 68,
+          "commit": "97b99e6f8245724efc6a1475032e8d4c5e36afc2",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/97b99e6f8245724efc6a1475032e8d4c5e36afc2/fixes/fc27-le-play.sh#L65-L68",
+          "code": "config=\"${STEAM_COMPAT_DATA_PATH:-}/pfx/drive_c/FC 27 Live Editor/le_config.json\"\nif [ -f \"$config\" ] && [ \"$opens\" != window ]; then\n  /usr/bin/perl -0pi -e 's/(\"dll_inject_delay\"\\s*:\\s*)(\\d+)/$1 . ($2 < 1000 ? 1000 : $2)/e; s/(\"auto_inject\"\\s*:\\s*)false/${1}true/' \"$config\"\nfi"
+        },
+        {
+          "file": "fixes/fc27-le-run.cmd",
+          "symbol": null,
+          "note": "Live Editor's launcher has to be waiting before the game starts; then Steam's own command, and the batch file stays until FC27.exe is gone, since NotProton closes the prefix when the program it started ends.",
+          "language": "text",
+          "startLine": 52,
+          "endLine": 99,
+          "commit": "58124c285e89a716a9b03cdf87a688c102f1c104",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/58124c285e89a716a9b03cdf87a688c102f1c104/fixes/fc27-le-run.cmd#L52-L99",
+          "code": "echo opening Live Editor's launcher at %time% >> \"%log%\"\nstart \"\" /d \"%le%\" \"%le%\\Launcher.exe\"\nset /a tries=0\n:ready\nset \"ok=0\"\nfor %%f in (\"%le%\\Logs\\live_editor_launcher_*.log\") do copy /y \"%%f\" \"%le%\\Logs\\old\\ready-check.txt\" > nul 2>&1\nfind \"STATUS_WAITING_FOR_GAME\" \"%le%\\Logs\\old\\ready-check.txt\" > nul 2>&1 && set \"ok=1\"\nif \"%ok%\"==\"1\" goto isready\nset /a tries=tries+1\nif %tries% geq 75 goto notready\nping -n 3 127.0.0.1 > nul\ngoto ready\n:notready\necho Live Editor's launcher was not waiting for the game after 150 s: the game is not started >> \"%log%\"\necho Live Editor's launcher did not get ready. Look at its window and at its Logs folder.\ntaskkill /im Launcher.exe >> \"%log%\" 2>&1\nexit /b 1\n:isready\necho Live Editor's launcher is waiting for the game at %time% (after %tries% checks) >> \"%log%\"\n\nrem Steam's own command. Started without waiting: the stub does not return while the EA app's\nrem background service lives, which is long after the game has closed. /b keeps the game's\nrem Wine output in NotProton's log for the game. The link has an ampersand, so it is only\nrem ever written inside quotes.\necho starting \"%FC27_STEAM_COMMAND%\" at %time% >> \"%log%\"\nstart \"\" /b \"C:\\Program Files (x86)\\Steam\\steam.exe\" \"%FC27_STEAM_COMMAND%\"\n\nrem The EA app checks the licence and syncs saves before it starts the game: FC27.exe gets\nrem four minutes to show up.\nset /a tries=0\n:appear\ntasklist | find /i \"FC27.exe\" > nul\nif not errorlevel 1 goto running\nset /a tries=tries+1\nif %tries% geq 80 goto never\nping -n 4 127.0.0.1 > nul\ngoto appear\n:never\necho FC27.exe never started (4 minutes) at %time% >> \"%log%\"\ngoto restore\n:running\necho FC27.exe is running at %time% >> \"%log%\"\n\n:wait\nping -n 4 127.0.0.1 > nul\ntasklist | find /i \"FC27.exe\" > nul\nif not errorlevel 1 goto wait\necho FC27.exe is gone at %time% >> \"%log%\""
+        }
+      ],
+      "symptom": "Steam's Play shows EA AntiCheat's launcher for some seconds and no game starts. With FC 27 Live Editor's launcher open the game starts, first with \"There is a problem with your game's setup. Please reinstall your game\", and once past that it closes right after the EA SPORTS logo, without a message.",
+      "cause": "Three things. The game imports FindPackagesByPackageFamily from kernel32, which Wine 11.21 does not have. EA AntiCheat's launcher ends after 10 s with 0xE111000B under Wine; Live Editor's launcher puts a stand-in in its place, and with the stand-in alone the game ends 9 s in, so the game runs here only with Live Editor's DLL in it. And Live Editor draws its window by hooking Direct3D methods inline: D3DMetal's are 16-byte stubs, 66 90 / FF 25 00 00 00 00 / pointer, a jump through the pointer right behind it. The hook copies the first two instructions elsewhere, where the jump reads the copy's own next instruction as its target: an execute fault at 0x3C25FF (the bytes FF 25 3C 00 00 00 00 00) on the first ExecuteCommandLists after the hooks went in.",
+      "fix": "MacGameFix's shared Engine fixes row has NotProton load mgf-engine.dylib, which arms in FC 27 alone a fix that adds the function, answering no packages as engine patch 0041 does, to the kernel32.dll Wine maps in the game's process, so the runner need not carry 0041 for every game. The install asks for the player's Live Editor folder and copies it, puts a script before %command% in Steam's launch options that opens Live Editor's launcher, starts Steam's own command and stays until the game is gone, and has the same engine library rewrite each D3DMetal stub in place to mov rax, method; jmp rax (1302 of them in FC 27's first 9 s). MacGameFix's shared rows Start through the mod tool and Play opens switch it and choose what Play opens (the game, the game with Wine's exception notes, or Live Editor's launcher window); nothing a player may set is typed into the launch options by hand. Played on 2026-11-23 with the steps done by hand: the game to its main menu with Live Editor's window on F9, 4 min 35 s, closed by the player. The editors themselves, a match and a long session were not played.",
+      "backend": "D3DMetal 4.",
+      "crossover": "CrossOver Preview 27 (27.0.0.41303), NotProton runner on Rosetta, 2026-11-23",
+      "pageUrl": null,
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "F1 25",
+      "installer": "install-f125-swofty.sh",
+      "scope": "prefix",
+      "executable": "F1_25.exe",
+      "carrierDirectory": "",
+      "alsoRuns": [],
+      "summary": "F1 25 only starts on a Mac through Swofty Launcher, a mod launcher you download yourself, and on NotProton it crashed half a minute in and Swofty could not find Steam. This asks you where your Swofty download is and copies it, keeps the game's memory where it does not crash, for this game alone, prepares the game's prefix and makes Steam's Play start the game through it. Offline, without EA AntiCheat or multiplayer. NotProton with CrossOver Preview 41303 (Rosetta) only. AT YOUR OWN RISK: MacGameFix does not answer for failures in the game, its saves or its mods.",
+      "page": null,
+      "testing": "Mathias Kowoll",
+      "installs": [
+        "bottles.sh",
+        "f125-swofty-play.sh",
+        "f125-swofty-run.cmd",
+        "mgf-engine.dylib",
+        "notproton-plugins.sh",
+        "np-plugin-f125-swofty.conf",
+        "np-plugin-shared.conf",
+        "steam-launch-options.pl"
+      ],
+      "builtFrom": [
+        "engine/low-allocations/mgf-low-allocations.c",
+        "engine/mgf-engine.c",
+        "engine/mgf_hooks.h",
+        "build-engine.sh"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "Swofty Launcher",
+          "url": "https://f1.swofty.net",
+          "note": "The mod launcher and the offline play that start the game. You download it from Swofty's site; the install asks where the download is and copies it. It is not part of MacGameFix, and MacGameFix does not download it."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/engine/low-allocations/mgf-low-allocations.c",
+          "symbol": null,
+          "note": "An allocation the game asks for with no address is first asked for below the area Wine 11.21 reserves near the top, with an address requirement; only when nothing is free there does the game's own request go through as it was.",
+          "language": "c",
+          "startLine": 121,
+          "endLine": 138,
+          "commit": "66b880ef487f23b1061d94ced954d3531b9ec093",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/66b880ef487f23b1061d94ced954d3531b9ec093/fixes/engine/low-allocations/mgf-low-allocations.c#L121-L138",
+          "code": "static NTSTATUS alloc_hook(HANDLE process, void **addr, uintptr_t zero_bits, size_t *size, uint32_t type,\n                           uint32_t protect) {\n    if (!zero_bits && wants_low(process, addr, type) && size) {\n        mem_extended_parameter params[1];\n        mem_address_requirements req;\n        size_t want = *size;\n        uint32_t n = with_low_limit(NULL, 0, params, 1, &req);\n        NTSTATUS status = real_alloc_ex(process, addr, size, type, protect, params, n);\n        if (status == STATUS_SUCCESS) {\n            say_low(*addr);\n            return status;\n        }\n        *addr = NULL;\n        *size = want;\n        say_fell_back();\n    }\n    return real_alloc(process, addr, zero_bits, size, type, protect);\n}"
+        },
+        {
+          "file": "fixes/engine/low-allocations/mgf-low-allocations.c",
+          "symbol": null,
+          "note": "NotProton's ntdll stays as it is: the library swaps the syscall table's four entries, all or none, inside F1 25's process only.",
+          "language": "c",
+          "startLine": 216,
+          "endLine": 241,
+          "commit": "66b880ef487f23b1061d94ced954d3531b9ec093",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/66b880ef487f23b1061d94ced954d3531b9ec093/fixes/engine/low-allocations/mgf-low-allocations.c#L216-L241",
+          "code": "static void arm(const struct mach_header_64 *mh, intptr_t slide, const char *image) {\n    (void)image;\n    uintptr_t alloc, alloc_ex, map, map_ex;\n    uintptr_t *alloc_slot = entry(mh, slide, \"_NtAllocateVirtualMemory\", &alloc);\n    uintptr_t *alloc_ex_slot = entry(mh, slide, \"_NtAllocateVirtualMemoryEx\", &alloc_ex);\n    uintptr_t *map_slot = entry(mh, slide, \"_NtMapViewOfSection\", &map);\n    uintptr_t *map_ex_slot = entry(mh, slide, \"_NtMapViewOfSectionEx\", &map_ex);\n    if (!alloc_slot || !alloc_ex_slot || !map_slot || !map_ex_slot) return;\n    real_alloc = (alloc_fn)alloc;\n    real_alloc_ex = (alloc_ex_fn)alloc_ex;\n    real_map = (map_fn)map;\n    real_map_ex = (map_ex_fn)map_ex;\n    query_section = (query_section_fn)api->symbol(mh, slide, \"_NtQuerySection\");\n    // All four or none: the Ex calls are what the others ask through.\n    if (!api->swap_pointer(alloc_ex_slot, alloc_ex, (uintptr_t)alloc_ex_hook)) {\n        api->log(TAG, \"the syscall table could not be written, not armed\");\n        return;\n    }\n    if (!api->swap_pointer(map_ex_slot, map_ex, (uintptr_t)map_ex_hook)\n        || !api->swap_pointer(alloc_slot, alloc, (uintptr_t)alloc_hook)\n        || !api->swap_pointer(map_slot, map, (uintptr_t)map_hook)) {\n        api->log(TAG, \"only part of the syscall table could be written; what was written stays\");\n        return;\n    }\n    api->log(TAG, \"allocations with no address are asked below 0x7ff000000000 first\");\n}"
+        },
+        {
+          "file": "fixes/install-f125-swofty.sh",
+          "symbol": null,
+          "note": "Swofty Launcher is the player's own download: the .zip, the unpacked folder or its swofty.exe. Whatever is given has to hold exactly one bin/swofty.exe with loader/ beside it, or nothing is changed.",
+          "language": "bash",
+          "startLine": 335,
+          "endLine": 350,
+          "commit": "5261160a5a2f8dd275ad7aff44ecebc331f1f02a",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5261160a5a2f8dd275ad7aff44ecebc331f1f02a/fixes/install-f125-swofty.sh#L335-L350",
+          "code": "launcher_in() {  # <given> <work>\n  local from=\"$1\" work=\"$2\" found\n  case \"$from\" in\n  *.zip|*.ZIP)\n    mkdir -p \"$work/out\"\n    ditto -x -k \"$from\" \"$work/out\" || return 0\n    from=\"$work/out\" ;;\n  *.exe|*.EXE) from=\"$(dirname \"$(dirname \"$from\")\")\" ;;\n  esac\n  [ -d \"$from\" ] || return 0\n  found=\"$(find \"$from\" -maxdepth 3 -type f -path '*/bin/swofty.exe' 2>/dev/null)\"\n  [ \"$(printf '%s' \"$found\" | /usr/bin/grep -c .)\" = 1 ] || return 0\n  found=\"$(dirname \"$(dirname \"$found\")\")\"\n  [ -s \"$found/bin/swofty.exe\" ] && [ -d \"$found/loader\" ] && printf '%s\\n' \"$found\"\n  return 0\n}"
+        },
+        {
+          "file": "fixes/install-f125-swofty.sh",
+          "symbol": null,
+          "note": "Swofty reads ActiveUser to see that Steam is signed in. NotProton's Steam stub does not write it, so the account comes from Steam's own loginusers.vdf.",
+          "language": "bash",
+          "startLine": 240,
+          "endLine": 251,
+          "commit": "5261160a5a2f8dd275ad7aff44ecebc331f1f02a",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/5261160a5a2f8dd275ad7aff44ecebc331f1f02a/fixes/install-f125-swofty.sh#L240-L251",
+          "code": "steam_account() {\n  [ -f \"$STEAM_LOGIN\" ] || return 1\n  /usr/bin/perl -e '\n    use strict; use warnings; local $/; my $s = <STDIN>; my (@ids, $recent);\n    while ($s =~ /\"(7656\\d{13})\"\\s*\\{([^{}]*)\\}/g) {\n      push @ids, $1; $recent = $1 if $2 =~ /\"MostRecent\"\\s+\"1\"/i;\n    }\n    $recent //= $ids[0] if @ids == 1;\n    exit 1 unless defined $recent;\n    print $recent - 76561197960265728, \"\\n\";\n  ' < \"$STEAM_LOGIN\"\n}"
+        },
+        {
+          "file": "fixes/f125-swofty-play.sh",
+          "symbol": null,
+          "note": "NotProton keeps a row's value as a variable in the launch options, in front of the script, so the script finds the three rows in its own environment.",
+          "language": "bash",
+          "startLine": 34,
+          "endLine": 39,
+          "commit": "18042792441fc03c1605fcfd04e154747f310e74",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/18042792441fc03c1605fcfd04e154747f310e74/fixes/f125-swofty-play.sh#L34-L39",
+          "code": "app=\"${STEAM_COMPAT_APP_ID:-}\"\ncase \"$app\" in \"\"|*[!0-9]*) exec \"$@\" ;; esac\nswitch=\"${NOTPROTON_MGF_MODTOOL:-}\"; play=\"${NOTPROTON_MGF_PLAY:-game}\"; profile=\"${NOTPROTON_MGF_PROFILE:-active}\"\nopens=game; notes=off\ncase \"$play\" in window) opens=window ;; notes) notes=on ;; esac\n[ \"$switch\" = 1 ] || exec \"$@\""
+        },
+        {
+          "file": "fixes/f125-swofty-play.sh",
+          "symbol": null,
+          "note": "Steam's Play hands NotProton EA AntiCheat's launcher; this hands it Swofty's command line instead, in the same prefix.",
+          "language": "bash",
+          "startLine": 59,
+          "endLine": 74,
+          "commit": "18042792441fc03c1605fcfd04e154747f310e74",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/18042792441fc03c1605fcfd04e154747f310e74/fixes/f125-swofty-play.sh#L59-L74",
+          "code": "# What f125-swofty-run.cmd reads. NOTPROTON_ENV_<NAME> is how NotProton hands a variable to the\n# game however it starts it; a plain variable does not survive every route.\n# Steam's own command for the game goes to Swofty after \"--\", as Steam on Windows hands it to a\n# launch option.\nexport NOTPROTON_ENV_F125_STEAM_COMMAND=\"$(windows \"$game\")\"\nif [ \"$opens\" = window ]; then\n  # The launcher's window draws to a plain window: Wine's DirectComposition gives it nothing.\n  export NOTPROTON_ENV_F125_OPENS=window NOTPROTON_ENV_GPUI_DISABLE_DIRECT_COMPOSITION=1\nfi\n# A profile's name goes to Swofty as it is; \"active\" is the row's word for none given.\ncase \"$profile\" in \"\"|active|*[!A-Za-z0-9._-]*) ;; *) export NOTPROTON_ENV_F125_PROFILE=\"$profile\" ;; esac\n# The two settings every session played so far had (CrossOver bottle and NotProton, 2026-11-23).\nexport NOTPROTON_ENV_SWOFTY_ARM_SYNC=\"${SWOFTY_ARM_SYNC:-1}\" NOTPROTON_ENV_SWOFTY_RTAS_GUARD=\"${SWOFTY_RTAS_GUARD:-0}\"\n# NotProton's Steam stub starts a program by name or Windows path, not a .cmd by its unix path.\n[ \"$notes\" != on ] || export WINEDEBUG=\"err+all,fixme-all,+seh,+timestamp,+pid\"\nexec \"$tool\" \"$verb\" cmd.exe /d /c call \"$(windows \"$here/f125-swofty-run.cmd\")\""
+        },
+        {
+          "file": "fixes/f125-swofty-run.cmd",
+          "symbol": null,
+          "note": "With Proton's variable set, Swofty starts the game through a proton script NotProton's tool does not have. Cleared, Swofty starts it itself. The first start asks the player for Swofty's offline play terms and does its one-time setup.",
+          "language": "text",
+          "startLine": 14,
+          "endLine": 57,
+          "commit": "0183d085e7d8380e3de070f01efc6179b2e84dbf",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/0183d085e7d8380e3de070f01efc6179b2e84dbf/fixes/f125-swofty-run.cmd#L14-L57",
+          "code": "set \"STEAM_COMPAT_TOOL_PATHS=\"\nset \"swofty=%~dp0launcher\\bin\\swofty.exe\"\nset \"data=%LOCALAPPDATA%\\Swofty\"\n\nrem \"Play opens: Swofty Launcher's window\". The launcher does its own first-start steps, and\nrem its Play starts the game as the lines below do. It needs engine patches 0039 and 0040\nrem (dwrite and directmanipulation) in the runner to find its fonts and open its window.\nif /i \"%F125_OPENS%\"==\"window\" goto window\n\nrem Offline play is Swofty's own: its terms are the player's to read and accept, so the first\nrem start shows them in this window and waits for the answer. Then Swofty downloads its\nrem extension. Neither is done again once done.\nif not exist \"%data%\\state\\offline_consent.json\" (\n  echo Swofty asks you to read and accept its offline play terms before the first start.\n  \"%swofty%\" offline accept\n  if errorlevel 1 exit /b 1\n)\nif not exist \"%data%\\extensions\\offline-play\\f1op_hook.dll\" (\n  echo Swofty is downloading its offline play extension.\n  \"%swofty%\" offline fetch\n  if errorlevel 1 exit /b 1\n)\n\nrem Swofty's one-time setup before modded play: it puts the game folder back and starts its\nrem record of the original game files. Swofty checks every game file against Steam's own list\nrem at each start, so it asks for no verification in Steam.\n\"%swofty%\" setup status | findstr /c:\"setup: done\" > nul\nif errorlevel 1 (\n  echo Swofty's one-time setup: it records the game's original files before the first modded start.\n  echo If you ever put mods in the game folder by hand, close this window, verify the game files\n  echo in Steam, and press Play again. Otherwise:\n  pause\n  \"%swofty%\" setup reset\n  if errorlevel 1 exit /b 1\n  \"%swofty%\" setup done\n  if errorlevel 1 exit /b 1\n)\n\nrem An empty variable still counts as defined in Wine's cmd, so the value is compared.\nset \"args=run --apply --no-start-store\"\nif not \"%F125_PROFILE%\"==\"\" set \"args=%args% --profile %F125_PROFILE%\"\necho Swofty is building the profile and starting F1 25. Its output goes to f125-swofty-play.log.\n\"%swofty%\" %args% -- \"%F125_STEAM_COMMAND%\" > \"%~dp0f125-swofty-play.log\" 2>&1\nexit /b %errorlevel%"
+        }
+      ],
+      "symptom": "Steam's Play opens EA AntiCheat's launcher, which does not run on a Mac. Through Swofty Launcher on NotProton the game closed about half a minute after it started, at the main menu, and Swofty reported that Steam was not running.",
+      "cause": "Three things. Wine 11.21 searches its reserved address areas bottom-up, and a 6.5 GB image fills the low one, so the game's objects landed at 0x7ff000000000 and up, and a pointer to a low object came back with bit 47 set (crash at F1_25.exe+0x416a797, four times of four). Swofty takes NotProton's STEAM_COMPAT_TOOL_PATHS for Proton's folder and starts the game with a proton script NotProton's tool does not have. And NotProton's Steam stub writes the running Steam's process but not ActiveUser, and its Steam folder has no loginusers.vdf, which is where Swofty looks for a signed-in Steam.",
+      "fix": "MacGameFix's shared Engine fixes row has NotProton load mgf-engine.dylib, which arms in F1 25 alone a fix that asks allocations with no address below the high reserved area first, which is what engine patch 0038 does inside ntdll.so for every game, so the runner need not carry 0038. The fix copies the Swofty Launcher the player downloaded, writes the version override and ActiveUser into the prefix, links Steam's loginusers.vdf, depot manifests and content log into the prefix's Steam folder, and puts a script before %command% in Steam's launch options that starts Swofty's command line in place of EA AntiCheat's launcher, with STEAM_COMPAT_TOOL_PATHS cleared. MacGameFix's shared rows Start through the mod tool, Play opens and Mod profile switch it, choose what Play opens (the game, the game with Wine's exception notes, or Swofty Launcher's window) and which profile a start plays (Swofty's active one, vanilla, or one of the player's by name, which the install reads from Swofty's folder in the prefix); a NotProton row cannot change the program Steam starts, so those rows are the switches the script reads, and nothing a player may set is typed into the launch options by hand. Played on 2026-11-23 from a clean prefix with patch 0038: the modded profile reached the menu and a race, the game's objects at 0x4.., 0x5.. and 0x6... Played on 2026-11-24 with 0038 switched off and the library loaded: a full race without the crash.",
+      "backend": "D3DMetal. Ray tracing closed the game when it was turned on; it is left off.",
+      "crossover": "CrossOver Preview 27 (27.0.0.41303), NotProton runner on Rosetta, 2026-11-23 and 2026-11-24",
+      "pageUrl": null,
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "FATAL FURY: City of the Wolves",
+      "installer": "install-runtime-fix.sh",
+      "scope": "folder",
+      "executable": "CotW-Win64-Shipping.exe",
+      "carrierDirectory": "Engine/Binaries/ThirdParty/Ogg/Win64",
+      "alsoRuns": [],
+      "summary": "Unreal Engine 5 titles that crash on the first cutscene. The carrier sits under a compiler-named subfolder, which the script discovers rather than assumes.",
+      "page": null,
+      "installs": [
+        "libogg_64.dll",
+        "pe.pl"
+      ],
+      "builtFrom": [
+        "ue5-media-fix.c"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "NotProtonNot",
+          "url": "https://github.com/NotProtonNot",
+          "note": "NotProton's creator found that the game needs the Unreal fix with all three halves on, and handed us the change that adds it."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/ue5-media-fix.c",
+          "symbol": "my_GetOutputAvailableType",
+          "note": "Electra asks the H.264 decoder for the types it can output; CrossOver's offers no NV12, so the fix puts NV12 back in the list.",
+          "language": "c",
+          "startLine": 456,
+          "endLine": 491,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L456-L491",
+          "code": "static HRESULT WINAPI my_GetOutputAvailableType(void *self, DWORD stream,\n                                                DWORD index, void **type)\n{\n    HRESULT hr = real_GetOutputAvailableType(self, stream, index, type);\n    if (SUCCEEDED(hr) && type && *type)\n    {\n        GUID sub;\n        if (type_subtype(*type, &sub))\n        {\n            char label[32];\n            snprintf(label, sizeof(label), \"offers type %lu\", index);\n            describe_subtype(label, &sub);\n\n            if (restore_nv12 && !IsEqualGUID(&sub, &guid_MFVideoFormat_NV12))\n            {\n                static LONG said;\n                if (type_set_subtype(*type, &guid_MFVideoFormat_NV12))\n                {\n                    if (InterlockedIncrement(&said) == 1)\n                        logf_(\"  -> relabelled as NV12, which is what Electra \"\n                              \"requires and what winegstreamer censored\");\n                }\n                else if (InterlockedIncrement(&said) == 1)\n                    logf_(\"  -> could NOT relabel to NV12\");\n            }\n        }\n        else\n            logf_(\"  offers type %lu (subtype unreadable)\", index);\n    }\n    else if (hr == 0xC00D36B9L)   /* MF_E_NO_MORE_TYPES */\n        logf_(\"  ...that is all it offers (%lu total). The game picks from \"\n              \"this list, and stops here if none will do.\", index);\n    else\n        logf_(\"GetOutputAvailableType(%lu) -> 0x%08lx\", index, hr);\n    return hr;\n}"
+        },
+        {
+          "file": "fixes/ue5-media-fix.c",
+          "symbol": "force_electra_software",
+          "note": "Sets Electra.Win.H264UseOldOutputPath, found by its own name rather than by an address, so Electra takes its CPU buffer path and never the D3D one.",
+          "language": "c",
+          "startLine": 1338,
+          "endLine": 1412,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L1338-L1412",
+          "code": "static void force_electra_software(void)\n{\n    BYTE *base = (BYTE *)GetModuleHandleA(NULL);\n    int done = 0;\n    if (electra_sw_forced || !base) return;\n    electra_sw_forced = TRUE;\n\n    read_switches();\n    logf_(\"putting Electra on its old output path\");\n\n    /* The two IsSoftware call sites used to be patched here, by address.\n     *\n     * They are gone, and nothing is read off a disassembly any more. The\n     * software path comes from the engine instead: winegstreamer patch 0006,\n     * carried from winevideo, stops advertising MF_SA_D3D_AWARE on macOS, so\n     * Electra never builds a D3D11 device and answers its own IsSoftware()\n     * honestly. That is in the engine this project ships and it does not move\n     * when the game does.\n     *\n     * Those addresses broke three times in sixteen days -- 2026-08-24,\n     * 08-31 and 09-08 -- and each time they took the console variable down\n     * with them, because the check refused before reaching it. The variable is\n     * found by name and never needed the addresses at all; that coupling was\n     * the actual defect, and this is where it ends.\n     *\n     * Measured 2026-09-09 on UE5-CL-408709: with the variable set and no byte\n     * patched anywhere, the video plays. Without the variable the title\n     * crashes in the D3D path, EXCEPTION_ACCESS_VIOLATION reading 0x0 -- so\n     * patch 0006 alone is not enough and the variable below is load-bearing. */\n\n    /* The console variable is a pointer read from a fixed address and written\n     * through -- a wild write on any build but the one it was read from, and\n     * that build is gone. Left alone until it is found the same way the calls\n     * were. */\n    /* The values live at object + 0x50, and that was read off the vtable\n     * rather than guessed.\n     *\n     * What the fixed address holds in this build is an IConsoleVariable, not\n     * the two plain ints the old code wrote -- its first qword is a pointer\n     * into .rdata, so writing 1 at offset zero would destroy the vtable and\n     * produce exactly the null dereference this afternoon was spent chasing.\n     *\n     * Its vtable says where the data is. Slot 12 is `lea rax,[rcx+0x50] ; ret`\n     * -- AsVariableInt returning the embedded TConsoleVariableData<int32> --\n     * and slot 8 is `mov al,1 ; ret`, which is the \"this is an int variable\"\n     * answer. So the two int32s the old build had at offset zero are at 0x50\n     * here, and the old write is right about what to set and wrong only about\n     * where.\n     *\n     * Read before writing anyway: the default is 0, so anything else means\n     * this is not what it is thought to be, and then nothing is touched. */\n    {\n        void **slot = find_cvar_slot(base);\n        void *obj;\n        if (!slot)\n        {\n            /* There is no falling back to a remembered address any more. What\n             * made that safe was the call-site check proving this was the build\n             * the address came from, and that check is gone. A remembered\n             * address on a build it was not read from is a wild write. */\n            logf_(\"  the console variable was not found by name -- doing nothing\");\n            return;\n        }\n        obj = *slot;\n        if (!obj)\n        {\n            logf_(\"  console variable not registered yet -- looked at again until it is\");\n            InterlockedExchangePointer((void *volatile *)&cvar_pending, slot);\n        }\n        else\n            set_cvar(obj);\n    }\n\n    if (!done && !cvar_pending) logf_(\"nothing was patched\");\n}"
+        }
+      ],
+      "symptom": "The startup video plays with sound and no picture, and the game closes by itself.",
+      "fix": "All three halves of the Unreal fix: Electra's VPx threshold raised, the adapter-node walk guarded, and Electra's H.264 back on NV12 and its CPU buffer path.",
+      "backend": "D3DMetal, through NotProton.",
+      "cause": "Electra plays the game's H.264 video through a Media Foundation decoder that offers no NV12 under Wine, so the picture never reaches the screen.",
+      "crossover": null,
+      "pageUrl": null,
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
       "title": "Forza Horizon 5",
       "installer": "install-fh5-fix.sh",
       "scope": "prefix",
       "executable": "ForzaHorizon5.exe",
       "carrierDirectory": null,
       "alsoRuns": [],
-      "summary": "After Xbox sign-in it never leaves the blurred loading screen: a source-built D3D12 proxy translates the NVIDIA-style descriptor layout Forza expects to D3DMetal and fills the D3D12 gaps it reaches; the Xbox UDP proxy keeps online play's socket open.",
+      "summary": "After Xbox sign-in it never leaves the blurred loading screen: a source-built D3D12 proxy translates the NVIDIA-style descriptor layout Forza expects to D3DMetal and fills the D3D12 gaps it reaches; the Xbox UDP proxy keeps online play's socket open. On NotProton's CrossOver Preview 41303 runner it also keeps the Xbox sign-in page from closing the game.",
       "page": "legacy/wiki/Forza-Horizon-5.md",
       "installs": [
         "d3d12-fh5.dll",
@@ -266,7 +620,10 @@
         "install-fh5-netfix.sh",
         "fh5-THIRD-PARTY-LICENCES.md",
         "pe.pl",
-        "bottles.sh"
+        "bottles.sh",
+        "np-plugin-fh5.conf",
+        "notproton-plugins.sh",
+        "steam-launch-options.pl"
       ],
       "builtFrom": [
         "fh5-d3d12/d3d12.c",
@@ -347,6 +704,114 @@
       "backend": "**D3DMetal** 4, D3D12",
       "crossover": "NotProton's `crossover-27.0.0.41073-fex` runner, Steam Play prefix",
       "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Forza-Horizon-5.md",
+      "graphicsBackend": "d3dmetal",
+      "gptk": "4",
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "Forza Horizon 6",
+      "installer": "install-fh6-fix.sh",
+      "scope": "prefix",
+      "executable": "forzahorizon6.exe",
+      "carrierDirectory": null,
+      "alsoRuns": [],
+      "summary": "Played at a steady 60 frames a second on a MacBook Pro M4 Max, open world, races and online, with the launch options in its instructions. The game starts on D3DMetal 4, but its shaders hit unsupported SV_ShadingRate and dual-source blend paths, several pipelines use D3D12 layouts D3DMetal translates incorrectly, and on macOS 27 Metal misreads 1-block-wide sparse BC textures so painted building walls turn glossy pitch-black up close; a source-built game-specific proxy fixes those paths without FH5's descriptor-stride translation.",
+      "page": "legacy/wiki/Forza-Horizon-6.md",
+      "installs": [
+        "d3d12-fh6.dll",
+        "fh6-plugin.dll",
+        "fh6-runtime.sh",
+        "fh6-signin.sh",
+        "fh6-launch-options.pl",
+        "fh6-instructions.md",
+        "fh5-THIRD-PARTY-LICENCES.md",
+        "pe.pl",
+        "bottles.sh",
+        "np-plugin-fh6.conf",
+        "notproton-plugins.sh",
+        "steam-launch-options.pl"
+      ],
+      "builtFrom": [
+        "fh6-d3d12/d3d12.c",
+        "fh6-d3d12/narrow_sparse.h",
+        "fh6-d3d12/dxil_shadingrate.c",
+        "fh6-d3d12/inspect.c",
+        "fh6-d3d12/memfix.h",
+        "fh6-d3d12/pacer.h",
+        "fh6-d3d12/exception_chain.h",
+        "fh6-d3d12/guarded_interp.h",
+        "fh6-d3d12/inject.h",
+        "engine/rosetta-interp/mgf-x64-interp.c"
+      ],
+      "license": "GPL-3.0-only",
+      "credits": [
+        {
+          "name": "Gauthier Piarrette (Highball)",
+          "url": "https://github.com/gauthierpiarrette/highball",
+          "note": "The tsshim base of the D3D12 proxy, FH6 D3DMetal measurements and native-concrt140 crash diagnosis."
+        },
+        {
+          "name": "ineshd",
+          "url": "https://gethighball.com",
+          "note": "Root-cause diagnosis of the macOS 27 Metal narrow sparse block-compressed texture mip bug affecting near-LOD building walls (highball-engine#35)."
+        },
+        {
+          "name": "NotProtonNot",
+          "url": "https://github.com/NotProtonNot/NotProton",
+          "note": "The injection hooks (inject.h) that load the fix as a NotProton plugin."
+        },
+        {
+          "name": "xvferxedd",
+          "url": null,
+          "note": "FH6 D3DMetal extensions preserved with fh5-d3dmetal-fix (GPL-3.0), originally at github.com/xvferxedd/fh5-d3dmetal-fix, now offline."
+        },
+        {
+          "name": "Andytizer",
+          "url": "https://github.com/Andytizer/fh5-crossover-steam-fix",
+          "note": "Preserved xvferxedd's source in fh5-crossover-steam-fix v1.0.1 (upstream/source), which this fix derives from."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/fh6-d3d12/narrow_sparse.h",
+          "symbol": "hook_CreateReservedResource2",
+          "note": "Promotes narrow (<= 4 px) sparse BC1-BC7 textures such as FH6's 4x4 BC7 wall-shading maps to ordinary committed DEFAULT storage to avoid the macOS 27 Metal sparse-mip bug.",
+          "language": "c",
+          "startLine": 411,
+          "endLine": 444,
+          "commit": "1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928/fixes/fh6-d3d12/narrow_sparse.h#L411-L444",
+          "code": "static HRESULT STDMETHODCALLTYPE hook_CreateReservedResource2(\n    ID3D12Device10 *dev, const D3D12_RESOURCE_DESC *desc, D3D12_BARRIER_LAYOUT initial_layout,\n    const D3D12_CLEAR_VALUE *clear_value, ID3D12ProtectedResourceSession *protected_session,\n    UINT32 num_castable_formats, DXGI_FORMAT *castable_formats, REFIID riid, void **out_resource)\n{\n    HRESULT hr;\n    if (dbg >= 2) log_resource(\"CreateReservedResource2 begin\", desc, 0);\n    if (narrow_sparse_should_promote(desc)) {\n        D3D12_HEAP_PROPERTIES heap_props = narrow_sparse_default_heap_properties();\n        D3D12_RESOURCE_DESC1 committed_desc = narrow_sparse_committed_desc1(desc);\n        hr = dev->lpVtbl->CreateCommittedResource3(dev, &heap_props, D3D12_HEAP_FLAG_NONE, &committed_desc,\n                                                   initial_layout, clear_value, protected_session,\n                                                   num_castable_formats, castable_formats, riid, out_resource);\n        if (SUCCEEDED(hr)) {\n            if (out_resource && *out_resource)\n                narrow_sparse_track_promoted(*out_resource, desc, \"CreateReservedResource2\");\n            if (dbg >= 2) {\n                log_resource(\"CreateReservedResource2 promoted\", desc, hr);\n                LOG(\"  -> res=%p\", out_resource ? *out_resource : NULL);\n            }\n            return hr;\n        }\n        if (dbg) LOG(\"narrow sparse BC promotion via CreateReservedResource2 failed (hr=0x%08lx), falling back to sparse\", (unsigned long)hr);\n    }\n    hr = real_CreateReservedResource2(dev, desc, initial_layout, clear_value, protected_session,\n                                      num_castable_formats, castable_formats, riid, out_resource);\n    if (SUCCEEDED(hr) && out_resource && *out_resource) narrow_sparse_evict_stale(*out_resource);\n    if (dbg >= 2) {\n        log_resource(\"CreateReservedResource2 done\", desc, hr);\n        if (desc && desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)\n            LOG(\"  -> res=%p\", out_resource ? *out_resource : NULL);\n    }\n    return hr;\n}"
+        },
+        {
+          "file": "fixes/fh6-d3d12/narrow_sparse.h",
+          "symbol": "hook_narrow_sparse_UpdateTileMappings",
+          "note": "Drops tile mapping updates for promoted narrow BC textures since they already have ordinary committed storage.",
+          "language": "c",
+          "startLine": 305,
+          "endLine": 319,
+          "commit": "1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928/fixes/fh6-d3d12/narrow_sparse.h#L305-L319",
+          "code": "static void STDMETHODCALLTYPE hook_narrow_sparse_UpdateTileMappings(\n    ID3D12CommandQueue *queue, ID3D12Resource *resource, UINT num_regions,\n    const D3D12_TILED_RESOURCE_COORDINATE *region_coords, const D3D12_TILE_REGION_SIZE *region_sizes,\n    ID3D12Heap *heap, UINT num_ranges, const D3D12_TILE_RANGE_FLAGS *range_flags,\n    const UINT *heap_offsets, const UINT *tile_counts, D3D12_TILE_MAPPING_FLAGS flags)\n{\n    if (resource && narrow_sparse_set_contains(&narrow_sparse_set, resource)) {\n        LONG skipped = InterlockedIncrement(&narrow_sparse_update_tile_skipped);\n        if (dbg && (skipped <= 10 || !(skipped % 500)))\n            LOG(\"UpdateTileMappings skipped for promoted narrow BC res=%p (%ld total)\", (void *)resource, (long)skipped);\n        return;\n    }\n    real_narrow_sparse_UpdateTileMappings(queue, resource, num_regions, region_coords, region_sizes,\n                                          heap, num_ranges, range_flags, heap_offsets, tile_counts, flags);\n}"
+        },
+        {
+          "file": "fixes/fh6-d3d12/d3d12.c",
+          "symbol": "fix_dual_source",
+          "note": "Rewrites SRC1 blend factors to single-source when a pixel shader does not output both SV_Target0 and SV_Target1, eliminating 8 no-op PSO failures on D3DMetal 4.0b3.",
+          "language": "c",
+          "startLine": 618,
+          "endLine": 637,
+          "commit": "1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/1f2701bdbb92e61f5a1d299a0a9c8b23d9acd928/fixes/fh6-d3d12/d3d12.c#L618-L637",
+          "code": "static BOOL fix_dual_source(D3D12_BLEND_DESC *b, UINT targets, const DXGI_FORMAT formats[8], D3D12_SHADER_BYTECODE ps)\n{\n    D3D12_RENDER_TARGET_BLEND_DESC *t = &b->RenderTarget[0], old = *t; int mask, i; BOOL independent_used = FALSE;\n    if (keep_dualsrc || !t->BlendEnable) return FALSE;\n    if (!is_src1(t->SrcBlend) && !is_src1(t->DestBlend) && !is_src1(t->SrcBlendAlpha) && !is_src1(t->DestBlendAlpha)) return FALSE;\n    mask = ps.pShaderBytecode ? dxil_ps_target_mask(ps.pShaderBytecode, ps.BytecodeLength) : -1;\n    if (mask < 0) { if (hb_debug) InterlockedIncrement(&ds_unparsed); ds_record(\"unparsed\", mask, targets, formats, &old, &old, ps); return FALSE; }\n    if (mask == 3) { if (hb_debug) InterlockedIncrement(&ds_genuine); ds_record(\"genuine\", mask, targets, formats, &old, &old, ps); return FALSE; }\n    for (i = 0; i < (b->IndependentBlendEnable ? 8 : 1); i++) {\n        D3D12_RENDER_TARGET_BLEND_DESC *r = &b->RenderTarget[i];\n        if (i && !is_src1(r->SrcBlend) && !is_src1(r->DestBlend) && !is_src1(r->SrcBlendAlpha) && !is_src1(r->DestBlendAlpha)) continue;\n        r->SrcBlend = single_src(r->SrcBlend); r->DestBlend = single_src(r->DestBlend);\n        r->SrcBlendAlpha = single_src(r->SrcBlendAlpha); r->DestBlendAlpha = single_src(r->DestBlendAlpha);\n        if (i) independent_used = TRUE;\n    }\n    (void)independent_used;\n    if (hb_debug) InterlockedIncrement(&ds_fixed);\n    ds_record(\"fixed\", mask, targets, formats, &old, t, ps);\n    return TRUE;\n}"
+        }
+      ],
+      "symptom": "The game starts on D3DMetal 4, but shader conversion reports unsupported shading-rate and dual-source blend paths, and on macOS 27 painted building walls turn glossy pitch-black up close",
+      "cause": "FH6 emits `SV_ShadingRate` and non-dual-source `SRC1` blend pipelines D3DMetal rejects as no-ops, uses `APPEND_ALIGNED_ELEMENT` layouts D3DMetal misplaces, and on macOS 27 Metal misreads smaller mip levels of 1-block-wide sparse BC textures (`4x4` BC7 via `CreateReservedResource2`) as zero",
+      "fix": "A source-built FH6 profile of the Highball-derived D3D12 proxy rewrites those shaders and layouts, fixes dual-source blends, and promotes narrow (`<= 4 px`) sparse BC textures to ordinary committed storage",
+      "backend": "**D3DMetal** 4, D3D12",
+      "crossover": "NotProton's `crossover-27.0.0.41073-fex` runner, Steam Play prefix",
+      "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Forza-Horizon-6.md",
       "graphicsBackend": "d3dmetal",
       "gptk": "4",
       "notNeededFromGptk": null
@@ -449,10 +914,10 @@
           "symbol": "hk_CreateDepthStencilState",
           "note": "Every depth state that tests EQUAL is kept, and a twin with the replacement test read from gow-depth-fix.ini is made beside it.",
           "language": "c",
-          "startLine": 292,
-          "endLine": 318,
-          "commit": "34d2e07cd16e6a44e74531b206c39d82d6ee3a49",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/34d2e07cd16e6a44e74531b206c39d82d6ee3a49/fixes/gow-depth-fix.c#L292-L318",
+          "startLine": 305,
+          "endLine": 331,
+          "commit": "57190ffb56a7ba2897b07391fea76bea95413198",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/57190ffb56a7ba2897b07391fea76bea95413198/fixes/gow-depth-fix.c#L305-L331",
           "code": "static HRESULT STDMETHODCALLTYPE hk_CreateDepthStencilState(ID3D11Device *device,\n        const D3D11_DEPTH_STENCIL_DESC *desc, ID3D11DepthStencilState **state)\n{\n    HRESULT (STDMETHODCALLTYPE *orig)(ID3D11Device *, const D3D11_DEPTH_STENCIL_DESC *, ID3D11DepthStencilState **)\n            = orig_fn(device, DEV_IDX(CreateDepthStencilState));\n    D3D11_DEPTH_STENCIL_DESC changed;\n    ID3D11DepthStencilState *repl = NULL;\n    HRESULT hr;\n\n    hr = orig(device, desc, state);\n    if (FAILED(hr) || !state || !*state || !desc || !desc->DepthEnable\n            || desc->DepthFunc != D3D11_COMPARISON_EQUAL || !g_equal_to)\n        return hr;\n    if (InterlockedIncrement(&g_equal_seen) <= 24)\n        log_msg(\"EQUAL state %p: depth writes %s, stencil %s read %02x write %02x, \"\n                \"front %s pass %s fail %s zfail %s, back %s pass %s\",\n                (void *)*state, desc->DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL ? \"on\" : \"off\",\n                desc->StencilEnable ? \"on\" : \"off\", desc->StencilReadMask, desc->StencilWriteMask,\n                func_name(desc->FrontFace.StencilFunc), op_name(desc->FrontFace.StencilPassOp),\n                op_name(desc->FrontFace.StencilFailOp), op_name(desc->FrontFace.StencilDepthFailOp),\n                func_name(desc->BackFace.StencilFunc), op_name(desc->BackFace.StencilPassOp));\n    changed = *desc;\n    changed.DepthFunc = g_equal_to;\n    if (SUCCEEDED(orig(device, &changed, &repl)) && repl)\n        remember_state(*state, repl);\n    return hr;\n}"
         },
         {
@@ -460,10 +925,10 @@
           "symbol": "hk_OMSetDepthStencilState",
           "note": "The twin is bound only when the stencil reference is one of stencil_refs: characters and small objects, not grass and leaves.",
           "language": "c",
-          "startLine": 401,
-          "endLine": 416,
-          "commit": "34d2e07cd16e6a44e74531b206c39d82d6ee3a49",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/34d2e07cd16e6a44e74531b206c39d82d6ee3a49/fixes/gow-depth-fix.c#L401-L416",
+          "startLine": 414,
+          "endLine": 429,
+          "commit": "57190ffb56a7ba2897b07391fea76bea95413198",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/57190ffb56a7ba2897b07391fea76bea95413198/fixes/gow-depth-fix.c#L414-L429",
           "code": "static void STDMETHODCALLTYPE hk_OMSetDepthStencilState(ID3D11DeviceContext *ctx,\n        ID3D11DepthStencilState *state, UINT ref)\n{\n    void (STDMETHODCALLTYPE *orig)(ID3D11DeviceContext *, ID3D11DepthStencilState *, UINT)\n            = orig_fn(ctx, CTX_IDX(OMSetDepthStencilState));\n    ID3D11DepthStencilState *repl;\n\n    poll_keys();\n    if ((repl = twin_of(state)))\n    {\n        InterlockedIncrement(&g_ref_count[ref & 0xff]);\n        if (wants_replacement(ref))\n            state = repl;\n    }\n    orig(ctx, state, ref);\n}"
         }
       ],
@@ -502,10 +967,10 @@
           "symbol": "strip_d3d_attributes",
           "note": "The game asks for decode into D3D video textures; the reader gets a copy of its attributes without the two that ask for it, so it decodes in software.",
           "language": "c",
-          "startLine": 1508,
-          "endLine": 1524,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1508-L1524",
+          "startLine": 1509,
+          "endLine": 1525,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1509-L1525",
           "code": "static IMFAttributes *strip_d3d_attributes(IMFAttributes *attrs)\n{\n    IMFAttributes *plain = NULL;\n    UINT32 count = 0;\n\n    if (!attrs || !real_MFCreateAttributes) return NULL;\n    IMFAttributes_GetCount(attrs, &count);\n    if (SUCCEEDED(real_MFCreateAttributes(&plain, count + 2)) && plain\n        && SUCCEEDED(IMFAttributes_CopyAllItems(attrs, plain)))\n    {\n        IMFAttributes_DeleteItem(plain, &MF_SOURCE_READER_D3D_MANAGER);\n        IMFAttributes_DeleteItem(plain, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS);\n        return plain;\n    }\n    if (plain) IMFAttributes_Release(plain);\n    return NULL;\n}"
         },
         {
@@ -513,10 +978,10 @@
           "symbol": "plane_write",
           "note": "The decoded NV12 frame is written straight into the luma and chroma textures the game created, so its own shader has planes to convert.",
           "language": "c",
-          "startLine": 2112,
-          "endLine": 2161,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L2112-L2161",
+          "startLine": 2113,
+          "endLine": 2162,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L2113-L2162",
           "code": "static void plane_write(const BYTE *nv12, UINT stride, UINT width, UINT height)\n{\n    D3D12_TEXTURE_COPY_LOCATION dst = { 0 }, src = { 0 };\n    const BYTE *uv = nv12 + (size_t)stride * height;\n    BYTE *mapped = NULL;\n    UINT y;\n\n    if (!plane_ready || !bridge_list || !bridge_queue) return;\n    /*\n     * Copy the planes' geometry, not the frame's.\n     *\n     * The footprints were computed from the descriptors captured when the pair\n     * was created. If a later clip is larger and the game has not yet made a\n     * new pair, writing the frame's rows into those footprints runs off the end\n     * of the upload buffer. Refusing is the right answer: the next pair the\n     * game creates re-arms this.\n     */\n    if (width != plane_y_desc.Width || height != plane_y_desc.Height) return;\n    if (FAILED(ID3D12Resource_Map(plane_upload, 0, NULL, (void **)&mapped)) || !mapped)\n        return;\n    for (y = 0; y < height; ++y)\n        memcpy(mapped + plane_y_fp.Offset + (size_t)y * plane_y_fp.Footprint.RowPitch,\n               nv12 + (size_t)y * stride, width);\n    for (y = 0; y < height / 2; ++y)\n        memcpy(mapped + plane_uv_fp.Offset + (size_t)y * plane_uv_fp.Footprint.RowPitch,\n               uv + (size_t)y * stride, width);\n    ID3D12Resource_Unmap(plane_upload, 0, NULL);\n\n    ID3D12CommandAllocator_Reset(bridge_alloc);\n    ID3D12GraphicsCommandList_Reset(bridge_list, bridge_alloc, NULL);\n    src.pResource = plane_upload;\n    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;\n    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;\n    dst.pResource = plane_y;  src.PlacedFootprint = plane_y_fp;\n    ID3D12GraphicsCommandList_CopyTextureRegion(bridge_list, &dst, 0, 0, 0, &src, NULL);\n    dst.pResource = plane_uv; src.PlacedFootprint = plane_uv_fp;\n    ID3D12GraphicsCommandList_CopyTextureRegion(bridge_list, &dst, 0, 0, 0, &src, NULL);\n    ID3D12GraphicsCommandList_Close(bridge_list);\n    ID3D12CommandQueue_ExecuteCommandLists(bridge_queue, 1,\n            (ID3D12CommandList *const *)&bridge_list);\n\n    ++bridge_fence_value;\n    if (SUCCEEDED(ID3D12CommandQueue_Signal(bridge_queue, bridge_fence, bridge_fence_value))\n        && ID3D12Fence_GetCompletedValue(bridge_fence) < bridge_fence_value\n        && bridge_event)\n    {\n        ID3D12Fence_SetEventOnCompletion(bridge_fence, bridge_fence_value, bridge_event);\n        WaitForSingleObject(bridge_event, 1000);\n    }\n}"
         }
       ],
@@ -555,10 +1020,10 @@
           "symbol": "strip_d3d_attributes",
           "note": "The game asks for decode into D3D video textures; the reader gets a copy of its attributes without the two that ask for it, so it decodes in software.",
           "language": "c",
-          "startLine": 1508,
-          "endLine": 1524,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1508-L1524",
+          "startLine": 1509,
+          "endLine": 1525,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1509-L1525",
           "code": "static IMFAttributes *strip_d3d_attributes(IMFAttributes *attrs)\n{\n    IMFAttributes *plain = NULL;\n    UINT32 count = 0;\n\n    if (!attrs || !real_MFCreateAttributes) return NULL;\n    IMFAttributes_GetCount(attrs, &count);\n    if (SUCCEEDED(real_MFCreateAttributes(&plain, count + 2)) && plain\n        && SUCCEEDED(IMFAttributes_CopyAllItems(attrs, plain)))\n    {\n        IMFAttributes_DeleteItem(plain, &MF_SOURCE_READER_D3D_MANAGER);\n        IMFAttributes_DeleteItem(plain, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS);\n        return plain;\n    }\n    if (plain) IMFAttributes_Release(plain);\n    return NULL;\n}"
         },
         {
@@ -566,10 +1031,10 @@
           "symbol": "plane_write",
           "note": "The decoded NV12 frame is written straight into the luma and chroma textures the game created, so its own shader has planes to convert.",
           "language": "c",
-          "startLine": 2112,
-          "endLine": 2161,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L2112-L2161",
+          "startLine": 2113,
+          "endLine": 2162,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L2113-L2162",
           "code": "static void plane_write(const BYTE *nv12, UINT stride, UINT width, UINT height)\n{\n    D3D12_TEXTURE_COPY_LOCATION dst = { 0 }, src = { 0 };\n    const BYTE *uv = nv12 + (size_t)stride * height;\n    BYTE *mapped = NULL;\n    UINT y;\n\n    if (!plane_ready || !bridge_list || !bridge_queue) return;\n    /*\n     * Copy the planes' geometry, not the frame's.\n     *\n     * The footprints were computed from the descriptors captured when the pair\n     * was created. If a later clip is larger and the game has not yet made a\n     * new pair, writing the frame's rows into those footprints runs off the end\n     * of the upload buffer. Refusing is the right answer: the next pair the\n     * game creates re-arms this.\n     */\n    if (width != plane_y_desc.Width || height != plane_y_desc.Height) return;\n    if (FAILED(ID3D12Resource_Map(plane_upload, 0, NULL, (void **)&mapped)) || !mapped)\n        return;\n    for (y = 0; y < height; ++y)\n        memcpy(mapped + plane_y_fp.Offset + (size_t)y * plane_y_fp.Footprint.RowPitch,\n               nv12 + (size_t)y * stride, width);\n    for (y = 0; y < height / 2; ++y)\n        memcpy(mapped + plane_uv_fp.Offset + (size_t)y * plane_uv_fp.Footprint.RowPitch,\n               uv + (size_t)y * stride, width);\n    ID3D12Resource_Unmap(plane_upload, 0, NULL);\n\n    ID3D12CommandAllocator_Reset(bridge_alloc);\n    ID3D12GraphicsCommandList_Reset(bridge_list, bridge_alloc, NULL);\n    src.pResource = plane_upload;\n    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;\n    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;\n    dst.pResource = plane_y;  src.PlacedFootprint = plane_y_fp;\n    ID3D12GraphicsCommandList_CopyTextureRegion(bridge_list, &dst, 0, 0, 0, &src, NULL);\n    dst.pResource = plane_uv; src.PlacedFootprint = plane_uv_fp;\n    ID3D12GraphicsCommandList_CopyTextureRegion(bridge_list, &dst, 0, 0, 0, &src, NULL);\n    ID3D12GraphicsCommandList_Close(bridge_list);\n    ID3D12CommandQueue_ExecuteCommandLists(bridge_queue, 1,\n            (ID3D12CommandList *const *)&bridge_list);\n\n    ++bridge_fence_value;\n    if (SUCCEEDED(ID3D12CommandQueue_Signal(bridge_queue, bridge_fence, bridge_fence_value))\n        && ID3D12Fence_GetCompletedValue(bridge_fence) < bridge_fence_value\n        && bridge_event)\n    {\n        ID3D12Fence_SetEventOnCompletion(bridge_fence, bridge_fence_value, bridge_event);\n        WaitForSingleObject(bridge_event, 1000);\n    }\n}"
         }
       ],
@@ -581,7 +1046,7 @@
       "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Kingdom-Hearts.md",
       "graphicsBackend": "d3dmetal",
       "gptk": null,
-      "notNeededFromGptk": null
+      "notNeededFromGptk": "4.0b3"
     },
     {
       "title": "Life is Strange: Double Exposure",
@@ -607,10 +1072,10 @@
           "symbol": "guarded_query_vram",
           "note": "One GPU is one node: any other node index is refused with DXGI_ERROR_INVALID_CALL, which is what Windows returns and what ends the caller's walk.",
           "language": "c",
-          "startLine": 2297,
-          "endLine": 2315,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/ue5-media-fix.c#L2297-L2315",
+          "startLine": 2334,
+          "endLine": 2352,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L2334-L2352",
           "code": "static HRESULT WINAPI guarded_query_vram(void *self, UINT node,\n                                         DXGI_MEMORY_SEGMENT_GROUP group,\n                                         DXGI_QUERY_VIDEO_MEMORY_INFO *info)\n{\n    /* One GPU means one node, so zero is the only valid index, and\n     * DXGI_ERROR_INVALID_CALL is what Windows returns past the end. */\n    {\n        static LONG asked;\n        if (InterlockedIncrement(&asked) == 1)\n            logf_(\"node guard: the adapter was asked for video memory (node %u) -- the walk reached us\", node);\n    }\n    if (node != 0)\n    {\n        if (InterlockedIncrement(&refusals) == 1)\n            logf_(\"node %u does not exist -- refused, which ends the caller's walk\", node);\n        return DXGI_ERROR_INVALID_CALL;\n    }\n    return real_query_vram(self, node, group, info);\n}"
         }
       ],
@@ -648,10 +1113,10 @@
           "symbol": "guarded_query_vram",
           "note": "One GPU is one node: any other node index is refused with DXGI_ERROR_INVALID_CALL, which is what Windows returns and what ends the caller's walk.",
           "language": "c",
-          "startLine": 2297,
-          "endLine": 2315,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/ue5-media-fix.c#L2297-L2315",
+          "startLine": 2334,
+          "endLine": 2352,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L2334-L2352",
           "code": "static HRESULT WINAPI guarded_query_vram(void *self, UINT node,\n                                         DXGI_MEMORY_SEGMENT_GROUP group,\n                                         DXGI_QUERY_VIDEO_MEMORY_INFO *info)\n{\n    /* One GPU means one node, so zero is the only valid index, and\n     * DXGI_ERROR_INVALID_CALL is what Windows returns past the end. */\n    {\n        static LONG asked;\n        if (InterlockedIncrement(&asked) == 1)\n            logf_(\"node guard: the adapter was asked for video memory (node %u) -- the walk reached us\", node);\n    }\n    if (node != 0)\n    {\n        if (InterlockedIncrement(&refusals) == 1)\n            logf_(\"node %u does not exist -- refused, which ends the caller's walk\", node);\n        return DXGI_ERROR_INVALID_CALL;\n    }\n    return real_query_vram(self, node, group, info);\n}"
         }
       ],
@@ -699,10 +1164,10 @@
           "symbol": "hk_CreateShaderResourceView",
           "note": "macprotips': the wide R32 views past element 2^28 are created raw, which D3DMetal reads in full.",
           "language": "c",
-          "startLine": 565,
-          "endLine": 587,
-          "commit": "fabb97bc1bd6acc3c69d52f28c4f3f2da7fcfef0",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fabb97bc1bd6acc3c69d52f28c4f3f2da7fcfef0/fixes/sm2-tpose-fix.c#L565-L587",
+          "startLine": 566,
+          "endLine": 588,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/sm2-tpose-fix.c#L566-L588",
           "code": "static void STDMETHODCALLTYPE hk_CreateShaderResourceView(ID3D12Device *device, ID3D12Resource *resource,\n        const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE handle)\n{\n    void (STDMETHODCALLTYPE *orig)(ID3D12Device *, ID3D12Resource *, const D3D12_SHADER_RESOURCE_VIEW_DESC *,\n            D3D12_CPU_DESCRIPTOR_HANDLE) = orig_fn(device, DEV_IDX(CreateShaderResourceView));\n\n    if (desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER && desc->Buffer.NumElements > WIDE_VIEW\n            && !(desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW)\n            && (desc->Format == DXGI_FORMAT_R32_UINT || desc->Format == DXGI_FORMAT_R32_SINT\n                || desc->Format == DXGI_FORMAT_R32_FLOAT))\n    {\n        D3D12_SHADER_RESOURCE_VIEW_DESC raw = *desc;\n\n        raw.Format = DXGI_FORMAT_R32_TYPELESS;\n        raw.Buffer.Flags |= D3D12_BUFFER_SRV_FLAG_RAW;\n        raw.Buffer.StructureByteStride = 0;\n        if (InterlockedIncrement(&g_views) <= 4)\n            log_msg(\"Wide typed view (%u elements) created as a raw view\", desc->Buffer.NumElements);\n        orig(device, resource, &raw, handle);\n        return;\n    }\n    orig(device, resource, desc, handle);\n}"
         },
         {
@@ -710,10 +1175,10 @@
           "symbol": "hk_Dispatch",
           "note": "Ours: a UAV barrier after the volumetric fog copy, which removed the black blocks in the sandstorm stage.",
           "language": "c",
-          "startLine": 411,
-          "endLine": 426,
-          "commit": "fabb97bc1bd6acc3c69d52f28c4f3f2da7fcfef0",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fabb97bc1bd6acc3c69d52f28c4f3f2da7fcfef0/fixes/sm2-tpose-fix.c#L411-L426",
+          "startLine": 412,
+          "endLine": 427,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/sm2-tpose-fix.c#L412-L427",
           "code": "static void STDMETHODCALLTYPE hk_Dispatch(ID3D12GraphicsCommandList *list, UINT x, UINT y, UINT z)\n{\n    void (STDMETHODCALLTYPE *orig)(ID3D12GraphicsCommandList *, UINT, UINT, UINT) = orig_fn(list, LIST_IDX(Dispatch));\n\n    orig(list, x, y, z);\n    if (t_bound.list == list && t_bound.fog)\n    {\n        D3D12_RESOURCE_BARRIER barrier;\n\n        memset(&barrier, 0, sizeof(barrier));\n        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;\n        barrier.UAV.pResource = NULL;   /* every UAV access before, against every one after */\n        list->lpVtbl->ResourceBarrier(list, 1, &barrier);\n        InterlockedIncrement(&g_fog_barriers);\n    }\n}"
         }
       ],
@@ -762,10 +1227,10 @@
           "symbol": "hk_CreateShaderResourceView",
           "note": "The faces. Every three-float buffer view is created as a one-float view three times as long, which D3DMetal and DXMT both read correctly; the rewritten morph shaders then read a delta's three floats one by one.",
           "language": "c",
-          "startLine": 155,
-          "endLine": 172,
-          "commit": "f5d5640fdb90bfa4714baaab10c63c2d38d9353a",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f5d5640fdb90bfa4714baaab10c63c2d38d9353a/fixes/mk11-face-fix.c#L155-L172",
+          "startLine": 156,
+          "endLine": 173,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/mk11-face-fix.c#L156-L173",
           "code": "static void STDMETHODCALLTYPE hk_CreateShaderResourceView(ID3D12Device *dev, ID3D12Resource *res,\n        const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)\n{\n    void (STDMETHODCALLTYPE *orig)(ID3D12Device *, ID3D12Resource *, const D3D12_SHADER_RESOURCE_VIEW_DESC *,\n            D3D12_CPU_DESCRIPTOR_HANDLE) = orig_fn(dev, DEV_IDX(CreateShaderResourceView));\n    if (desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER && desc->Format == DXGI_FORMAT_R32G32B32_FLOAT\n            && !(desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW))\n    {\n        D3D12_SHADER_RESOURCE_VIEW_DESC one = *desc;\n        one.Format = DXGI_FORMAT_R32_FLOAT;\n        one.Buffer.FirstElement = desc->Buffer.FirstElement * 3;\n        one.Buffer.NumElements = desc->Buffer.NumElements * 3;\n        InterlockedIncrement(&views_made);\n        orig(dev, res, &one, h);\n        return;\n    }\n    orig(dev, res, desc, h);\n}"
         },
         {
@@ -825,11 +1290,11 @@
           "symbol": "force_electra_software",
           "note": "Sets Electra.Win.H264UseOldOutputPath, found by its own name rather than by an address, so Electra takes its CPU buffer path and never the D3D one.",
           "language": "c",
-          "startLine": 1284,
-          "endLine": 1376,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/ue5-media-fix.c#L1284-L1376",
-          "code": "static void force_electra_software(void)\n{\n    BYTE *base = (BYTE *)GetModuleHandleA(NULL);\n    int done = 0;\n    if (electra_sw_forced || !base) return;\n    electra_sw_forced = TRUE;\n\n    read_switches();\n    logf_(\"putting Electra on its old output path\");\n\n    /* The two IsSoftware call sites used to be patched here, by address.\n     *\n     * They are gone, and nothing is read off a disassembly any more. The\n     * software path comes from the engine instead: winegstreamer patch 0006,\n     * carried from winevideo, stops advertising MF_SA_D3D_AWARE on macOS, so\n     * Electra never builds a D3D11 device and answers its own IsSoftware()\n     * honestly. That is in the engine this project ships and it does not move\n     * when the game does.\n     *\n     * Those addresses broke three times in sixteen days -- 2026-08-24,\n     * 08-31 and 09-08 -- and each time they took the console variable down\n     * with them, because the check refused before reaching it. The variable is\n     * found by name and never needed the addresses at all; that coupling was\n     * the actual defect, and this is where it ends.\n     *\n     * Measured 2026-09-09 on UE5-CL-408709: with the variable set and no byte\n     * patched anywhere, the video plays. Without the variable the title\n     * crashes in the D3D path, EXCEPTION_ACCESS_VIOLATION reading 0x0 -- so\n     * patch 0006 alone is not enough and the variable below is load-bearing. */\n\n    /* The console variable is a pointer read from a fixed address and written\n     * through -- a wild write on any build but the one it was read from, and\n     * that build is gone. Left alone until it is found the same way the calls\n     * were. */\n    /* The values live at object + 0x50, and that was read off the vtable\n     * rather than guessed.\n     *\n     * What the fixed address holds in this build is an IConsoleVariable, not\n     * the two plain ints the old code wrote -- its first qword is a pointer\n     * into .rdata, so writing 1 at offset zero would destroy the vtable and\n     * produce exactly the null dereference this afternoon was spent chasing.\n     *\n     * Its vtable says where the data is. Slot 12 is `lea rax,[rcx+0x50] ; ret`\n     * -- AsVariableInt returning the embedded TConsoleVariableData<int32> --\n     * and slot 8 is `mov al,1 ; ret`, which is the \"this is an int variable\"\n     * answer. So the two int32s the old build had at offset zero are at 0x50\n     * here, and the old write is right about what to set and wrong only about\n     * where.\n     *\n     * Read before writing anyway: the default is 0, so anything else means\n     * this is not what it is thought to be, and then nothing is touched. */\n    {\n        void **slot = find_cvar_slot(base);\n        void *obj;\n        if (!slot)\n        {\n            /* There is no falling back to a remembered address any more. What\n             * made that safe was the call-site check proving this was the build\n             * the address came from, and that check is gone. A remembered\n             * address on a build it was not read from is a wild write. */\n            logf_(\"  the console variable was not found by name -- doing nothing\");\n            return;\n        }\n        obj = *slot;\n        if (!obj)\n        {\n            logf_(\"  console variable not registered yet\");\n        }\n        else\n        {\n            int *values = (int *)((BYTE *)obj + CVAR_VALUES_OFFSET);\n            logf_(\"  console variable at %p, values at +0x%X currently [%d, %d]\",\n                  obj, (unsigned)CVAR_VALUES_OFFSET, values[0], values[1]);\n            if (!opt_cvar)\n                logf_(\"    left at [%d, %d], by switch -- Electra keeps whichever \"\n                      \"output path it chooses for itself\", values[0], values[1]);\n            else if (values[0] == 0 && values[1] == 0)\n            {\n                values[0] = 1;\n                values[1] = 1;\n                cvar_ready = TRUE;\n                logf_(\"    set to 1 -- Electra takes the old CPU buffer path, \"\n                      \"which stores the sample instead of querying for a D3D \"\n                      \"resource that is not there\");\n            }\n            else\n                logf_(\"    left alone: the default for this variable is 0, so \"\n                      \"this is not the field it is thought to be\");\n        }\n    }\n\n    if (!done) logf_(\"nothing was patched\");\n}"
+          "startLine": 1338,
+          "endLine": 1412,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L1338-L1412",
+          "code": "static void force_electra_software(void)\n{\n    BYTE *base = (BYTE *)GetModuleHandleA(NULL);\n    int done = 0;\n    if (electra_sw_forced || !base) return;\n    electra_sw_forced = TRUE;\n\n    read_switches();\n    logf_(\"putting Electra on its old output path\");\n\n    /* The two IsSoftware call sites used to be patched here, by address.\n     *\n     * They are gone, and nothing is read off a disassembly any more. The\n     * software path comes from the engine instead: winegstreamer patch 0006,\n     * carried from winevideo, stops advertising MF_SA_D3D_AWARE on macOS, so\n     * Electra never builds a D3D11 device and answers its own IsSoftware()\n     * honestly. That is in the engine this project ships and it does not move\n     * when the game does.\n     *\n     * Those addresses broke three times in sixteen days -- 2026-08-24,\n     * 08-31 and 09-08 -- and each time they took the console variable down\n     * with them, because the check refused before reaching it. The variable is\n     * found by name and never needed the addresses at all; that coupling was\n     * the actual defect, and this is where it ends.\n     *\n     * Measured 2026-09-09 on UE5-CL-408709: with the variable set and no byte\n     * patched anywhere, the video plays. Without the variable the title\n     * crashes in the D3D path, EXCEPTION_ACCESS_VIOLATION reading 0x0 -- so\n     * patch 0006 alone is not enough and the variable below is load-bearing. */\n\n    /* The console variable is a pointer read from a fixed address and written\n     * through -- a wild write on any build but the one it was read from, and\n     * that build is gone. Left alone until it is found the same way the calls\n     * were. */\n    /* The values live at object + 0x50, and that was read off the vtable\n     * rather than guessed.\n     *\n     * What the fixed address holds in this build is an IConsoleVariable, not\n     * the two plain ints the old code wrote -- its first qword is a pointer\n     * into .rdata, so writing 1 at offset zero would destroy the vtable and\n     * produce exactly the null dereference this afternoon was spent chasing.\n     *\n     * Its vtable says where the data is. Slot 12 is `lea rax,[rcx+0x50] ; ret`\n     * -- AsVariableInt returning the embedded TConsoleVariableData<int32> --\n     * and slot 8 is `mov al,1 ; ret`, which is the \"this is an int variable\"\n     * answer. So the two int32s the old build had at offset zero are at 0x50\n     * here, and the old write is right about what to set and wrong only about\n     * where.\n     *\n     * Read before writing anyway: the default is 0, so anything else means\n     * this is not what it is thought to be, and then nothing is touched. */\n    {\n        void **slot = find_cvar_slot(base);\n        void *obj;\n        if (!slot)\n        {\n            /* There is no falling back to a remembered address any more. What\n             * made that safe was the call-site check proving this was the build\n             * the address came from, and that check is gone. A remembered\n             * address on a build it was not read from is a wild write. */\n            logf_(\"  the console variable was not found by name -- doing nothing\");\n            return;\n        }\n        obj = *slot;\n        if (!obj)\n        {\n            logf_(\"  console variable not registered yet -- looked at again until it is\");\n            InterlockedExchangePointer((void *volatile *)&cvar_pending, slot);\n        }\n        else\n            set_cvar(obj);\n    }\n\n    if (!done && !cvar_pending) logf_(\"nothing was patched\");\n}"
         }
       ],
       "cause": "On a D3D12 device Electra takes its GPU output buffer path, which asks every D3D12 resource for ID3DDestructionNotifier and uses the answer without checking it; under D3DMetal there is none, and it reads address 0.",
@@ -939,10 +1404,10 @@
           "symbol": "strip_d3d_attributes",
           "note": "The game asks for decode into D3D video textures; the reader gets a copy of its attributes without the two that ask for it, so it decodes in software.",
           "language": "c",
-          "startLine": 1508,
-          "endLine": 1524,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1508-L1524",
+          "startLine": 1509,
+          "endLine": 1525,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1509-L1525",
           "code": "static IMFAttributes *strip_d3d_attributes(IMFAttributes *attrs)\n{\n    IMFAttributes *plain = NULL;\n    UINT32 count = 0;\n\n    if (!attrs || !real_MFCreateAttributes) return NULL;\n    IMFAttributes_GetCount(attrs, &count);\n    if (SUCCEEDED(real_MFCreateAttributes(&plain, count + 2)) && plain\n        && SUCCEEDED(IMFAttributes_CopyAllItems(attrs, plain)))\n    {\n        IMFAttributes_DeleteItem(plain, &MF_SOURCE_READER_D3D_MANAGER);\n        IMFAttributes_DeleteItem(plain, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS);\n        return plain;\n    }\n    if (plain) IMFAttributes_Release(plain);\n    return NULL;\n}"
         }
       ],
@@ -993,10 +1458,10 @@
           "symbol": null,
           "note": "The four DLLs go into the prefix's system32, its own copies kept aside, and Wine is told to load them for this game's executable only; each override is read back rather than assumed.",
           "language": "bash",
-          "startLine": 483,
-          "endLine": 503,
-          "commit": "e16e2e8539fec54d65e64f2078a8f93a72647ca5",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/e16e2e8539fec54d65e64f2078a8f93a72647ca5/fixes/install-ng3-fix.sh#L483-L503",
+          "startLine": 502,
+          "endLine": 522,
+          "commit": "ae73c54299dfbc27ed467359e5d8a2b3e0eda29c",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/ae73c54299dfbc27ed467359e5d8a2b3e0eda29c/fixes/install-ng3-fix.sh#L502-L522",
           "code": "for d in $DLLS; do\n  s=\"$(src_for \"$d\")\" || { echo \"error: $d is not beside this script\" >&2; exit 1; }\n  # Only the prefix's own file is kept aside: ours, from an earlier install,\n  # is not an original to put back.\n  if [ -f \"$SYS/$d\" ] && [ ! -f \"$SYS/$d.mgvf-stock\" ] && ! cmp -s \"$SYS/$d\" \"$s\"; then\n    mv \"$SYS/$d\" \"$SYS/$d.mgvf-stock\"\n  fi\n  cp \"$s\" \"$SYS/$d\"\n  echo \"  $d  <- ${s#$HOME/}\"\ndone\n\nif [ -n \"$PFX\" ]; then\n  for n in d3d9 qasf quartz winegstreamer; do\n    # Written and then read back, as below for a bottle.\n    if ! user_reg_edit \"$PFX\" set \"$REG_KEY\" \"*$n\" \"native,builtin\" \\\n       || ! user_reg_has_value \"$PFX\" \"$REG_KEY\" \"*$n\"; then\n      echo \"error: could not write the override for $n into $PFX/user.reg\" >&2\n      exit 1\n    fi\n  done\n  echo \"  overrides written for this executable only, into the prefix's user.reg\""
         }
       ],
@@ -1033,10 +1498,10 @@
           "symbol": "my_MFTEnumEx",
           "note": "When the engine finds no VP9 decoder, the gate the game asks Media Foundation is answered with the H.264 decoder's entry, so the game goes on and decodes in software.",
           "language": "c",
-          "startLine": 1195,
-          "endLine": 1291,
-          "commit": "ff8741000f7884aea39d9b098a17a520db4d5df9",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/ff8741000f7884aea39d9b098a17a520db4d5df9/tools/ng4-observe.c#L1195-L1291",
+          "startLine": 1196,
+          "endLine": 1292,
+          "commit": "b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251/tools/ng4-observe.c#L1196-L1292",
           "code": "static HRESULT WINAPI my_MFTEnumEx(GUID category, UINT32 flags,\n                                   const REG_TYPE_INFO *in,\n                                   const REG_TYPE_INFO *out,\n                                   void ***mfts, UINT32 *count)\n{\n    HRESULT hr = real_MFTEnumEx(category, flags, in, out, mfts, count);\n\n    /* The engine's own answer, captured before the substitution below can\n     * overwrite it. */\n    BOOL engine_answered_vp9 = SUCCEEDED(hr) && in && count && *count > 0\n                               && IsEqualGUID(&in->guidSubtype, &guid_VP90);\n\n    if (answer_mft_gate && in && count && *count == 0\n        && IsEqualGUID(&in->guidSubtype, &guid_VP90))\n    {\n        REG_TYPE_INFO substitute = *in;\n        static LONG said;\n        const char *how = \"H264\";\n\n        substitute.guidSubtype = guid_H264;\n        hr = real_MFTEnumEx(category, flags, &substitute, out, mfts, count);\n\n        /* H.264 is the first choice and not the only one.\n         *\n         * Borrowing one named format's list assumed that format is registered,\n         * and on a CrossOver that offers no H.264 decoder at all the fallback\n         * had nothing to hand back: the gate still saw zero and the game still\n         * quit, on an engine where everything else about the fix was working.\n         * Measured on a patched Preview 27, where MFTEnumEx offers zero H.264\n         * MFTs while 26.3 offers some -- so the answer was engine-dependent\n         * through no property of this title.\n         *\n         * Asking with no input type at all means \"every video decoder you\n         * have\", whatever this engine happens to register. It keeps the reason\n         * the substitution is done this way -- these are real MFTs with real\n         * lifetimes, not an array we fabricated for the game to free -- while\n         * depending on nothing being present by name. */\n        if (SUCCEEDED(hr) && *count == 0)\n        {\n            hr = real_MFTEnumEx(category, flags, NULL, out, mfts, count);\n            how = \"any video decoder\";\n        }\n        if (InterlockedIncrement(&said) == 1)\n            logf_(\"VP90 had no decoder; asked again for %s and got %u. On 26.3 \"\n                  \"the game only counts these and never activates them -- if \"\n                  \"an IMFActivate::ActivateObject line follows on this engine, \"\n                  \"that assumption does not hold here and this answer is \"\n                  \"hiding a legible error behind a later one\",\n                  how, count ? *count : 0);\n        if (count && *count == 0)\n            logf_(\"  and this engine registers NO video decoder of any kind, so \"\n                  \"the gate cannot be answered from what is here\");\n    }\n    logf_(\"MFTEnumEx flags=0x%lx -> 0x%08lx, %u decoder(s) offered\",\n          flags, hr, count ? *count : 0);\n    /* Whether this engine registers a VP9 decoder -- measured, not obeyed.\n     *\n     * This fix pushes decoding to software by refusing the game a D3D device\n     * manager. 5f781eb stood that down when the engine offers a decoder of its\n     * own, reasoning that an engine which can decode VP9 needs no push. Both\n     * halves of that were wrong, and each was wrong in its own way:\n     *\n     *   - It read *count after the substitution block below had run. That\n     *     block is the workaround -- when the VP9 ask comes back empty we hand\n     *     the game an H264 list so its gate passes -- so the count was ours.\n     *     Fixed by capturing the game's typed ask first.\n     *   - The idea itself does not hold. Measured 27 Aug on an engine that\n     *     does register VP9 (winevideo's vpx plugin under our winegstreamer):\n     *     the enumeration answers 1 on the first ask, the stand-down fires\n     *     exactly as designed, and the title dies on its first video anyway --\n     *     six access violations, the same ones it dies with everywhere else.\n     *     On stock 26.3, where the ask returns 0 and the refusal stands, the\n     *     videos play through to the menu.\n     *\n     * So a decoder existing does not make the hardware path work here. What\n     * the title needs is the software path, on every engine, which is what\n     * shipped on 25 Aug. The flag stays because the log is more legible for\n     * having it -- it says which kind of engine this is -- and nothing reads\n     * it.\n     */\n    if (engine_answered_vp9)\n        engine_offers_decoder = TRUE;\n    (void)engine_offers_decoder;\n    if (in)  describe_subtype(\"wants to decode\", &in->guidSubtype);\n    /* Watch the promised decoder actually be created. */\n    if (SUCCEEDED(hr) && mfts && *mfts && count && *count > 0)\n    {\n        static void *ao;\n        if (patch_slot(\"ActivateObject\", (*mfts)[0], SLOT_ACTIVATE_OBJECT, (void *)my_ActivateObject, &ao))\n            real_ActivateObject = (HRESULT (WINAPI *)(void *, REFIID, void **))ao;\n    }\n    if (out) describe_subtype(\"wants out as  \", &out->guidSubtype);\n    if (count && *count == 0)\n        logf_(\"  NOTHING can decode that here -- this is the failure, if the \"\n              \"picture is missing and the sound is not\");\n    return hr;\n}"
         },
         {
@@ -1044,10 +1509,10 @@
           "symbol": "my_QWaitF",
           "note": "On D3DMetal 4: a fence wait for a value no one has signalled yet is bridged through the CPU instead of being handed to the GPU.",
           "language": "c",
-          "startLine": 4053,
-          "endLine": 4087,
-          "commit": "ff8741000f7884aea39d9b098a17a520db4d5df9",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/ff8741000f7884aea39d9b098a17a520db4d5df9/tools/ng4-observe.c#L4053-L4087",
+          "startLine": 4054,
+          "endLine": 4088,
+          "commit": "b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251/tools/ng4-observe.c#L4054-L4088",
           "code": "static HRESULT WINAPI my_QWaitF(void *q, void *f, UINT64 v)\n{\n    int i, j;\n    HRESULT hr;\n    UINT64 done = real_FGetCompletedF ? real_FGetCompletedF(f) : 0, a = v;\n    LONG k = InterlockedIncrement(&fence_ops);\n    AcquireSRWLockExclusive(&fence_lock);\n    i = q_index(q); j = f_index(f, FALSE);\n    if (i >= 0) { fq[i].wf = f; fq[i].wv = v; fq[i].wt = GetTickCount(); }\n    if (j >= 0) ff[j].waits++;\n    if (mono_fences && j >= 0 && ff[j].nbase) { a = mono_wait_(j, v); done = mono_back_(j, done); }\n    if (i >= 0) fq[i].wv = a;\n    {\n        /* Early: no signal of at least this value issued yet, by anyone. */\n        BOOL early = bridge_waits && mono_fences && i >= 0 && j >= 0 && ff[j].nbase && a > ff[j].top;\n        ReleaseSRWLockExclusive(&fence_lock);\n        if (!early && bridge_all && mono_fences && i >= 0 && j >= 0 && real_FGetCompletedF(f) < a)\n            early = TRUE;\n        if (early && bridge_wait_(i, q, f, a, &hr))\n        {\n            if (k <= 200000) flog_(\"Q%d(%s) Wait F%d >= %llu [actual %llu] BRIDGED -> 0x%08lx\", i,\n                                   qtype(fq[i].type), j, (unsigned long long)v, (unsigned long long)a, hr);\n            return hr;\n        }\n    }\n    hr = real_QWaitF(q, f, a);\n    if (k <= 200000 || done < v)\n        flog_(\"Q%d(%s) Wait F%d >= %llu [actual %llu] (completed %llu, asked %llu by %s%d)%s -> 0x%08lx\",\n              i, i >= 0 ? qtype(fq[i].type) : \"?\", j, (unsigned long long)v, (unsigned long long)a,\n              (unsigned long long)done,\n              j >= 0 ? (unsigned long long)ff[j].asked : 0ULL,\n              j >= 0 && ff[j].who == -1 ? \"CPU\" : \"Q\", j >= 0 ? ff[j].who : -9,\n              done < v ? \" NOT YET MET\" : \"\", hr);\n    return hr;\n}"
         }
       ],
@@ -1097,10 +1562,10 @@
           "symbol": "my_CreateRenderTarget",
           "note": "Wine's d3d9 answers a shared render target with S_OK and a null handle; where it leaves that hole, the bridge hands the game a real shared handle.",
           "language": "c",
-          "startLine": 1437,
-          "endLine": 1466,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/p5s-video-bridge.c#L1437-L1466",
+          "startLine": 1438,
+          "endLine": 1467,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/p5s-video-bridge.c#L1438-L1467",
           "code": "static HRESULT WINAPI my_CreateRenderTarget(void *self, UINT w, UINT h, DWORD fmt,\n                                            DWORD ms, DWORD msq, BOOL lockable,\n                                            void **surface, HANDLE *shared)\n{\n    HRESULT hr = real_CreateRenderTarget(self, w, h, fmt, ms, msq, lockable, surface, shared);\n    note_shared(\"CreateRenderTarget\", w, h, fmt, hr, shared);\n    /* Only where Wine left a hole: it succeeded and shared nothing. */\n    if (SUCCEEDED(hr) && shared && !*shared && make_sidecar(w, h))\n    {\n        static LONG said;\n        *shared = sidecar_handle;\n        sidecar_w = w; sidecar_h = h;\n        if (surface && *surface)\n        {\n            static void *su;\n            void **vt;\n            shared_surface = *surface;\n            vt = *(void ***)shared_surface;\n            real_SurfUnlock = (HRESULT (WINAPI *)(void *))vt[SLOT_SURF_UNLOCKRECT];\n            if (!watch_write_path || !patch_slot(\"surface UnlockRect\", shared_surface,\n                    SLOT_SURF_UNLOCKRECT, (void *)my_SurfUnlock, &su))\n                real_SurfUnlock = NULL;\n        }\n        if (InterlockedIncrement(&said) == 1)\n            logf_(\"  handed the game a real shared handle %p instead of null -- \"\n                  \"nothing copies into it yet; this only asks whether the game \"\n                  \"then carries on\", sidecar_handle);\n    }\n    return hr;\n}"
         }
       ],
@@ -1144,10 +1609,10 @@
           "symbol": "d3d12_open_shared_handle",
           "note": "The D3D12 renderer opens the handle of a frame decoded on the D3D11 device; the bridge answers with a texture on the game's own device that carries the frame across.",
           "language": "c",
-          "startLine": 2163,
-          "endLine": 2215,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L2163-L2215",
+          "startLine": 2164,
+          "endLine": 2216,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L2164-L2216",
           "code": "static HRESULT WINAPI d3d12_open_shared_handle(void *self, HANDLE handle,\n                                               REFIID iid, void **out)\n{\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"D3D12 OpenSharedHandle %p %s%s\", handle, guid_text_(iid),\n                  handle == BRIDGE_HANDLE ? \"   << ours\" : \"\");\n    }\n    if (handle == BRIDGE_HANDLE)\n    {\n        HRESULT hr;\n        if (!out) return E_INVALIDARG;\n        *out = NULL;\n        if (!IsEqualGUID(iid, &IID_ID3D12Resource)) return E_NOINTERFACE;\n\n        EnterCriticalSection(&frame_lock);\n        /* A new clip of another size: the game has made a new texture and is\n         * opening it now, so this is the one moment the bridge can change size.\n         * Handing back the old one leaves the game drawing from a texture no\n         * frame of this clip can be written into. */\n        if (bridge_texture && frame_width && frame_height &&\n            (texture_width != frame_width || texture_height != frame_height))\n        {\n            logf_(\"bridge: the game opens a %ux%u clip on a %ux%u bridge; rebuilding\",\n                  frame_width, frame_height, texture_width, texture_height);\n            bridge_destroy();\n        }\n        if (!bridge_texture && frame_width && frame_height)\n        {\n            /*\n             * The size the game asked to share, when it said one.\n             *\n             * The handle it passes belongs to a texture it created itself, and\n             * what comes back has to describe that texture -- not the clip.\n             * Kingdom Hearts shares a 2048x1080 surface to carry a 1920x1080\n             * frame, so a texture built to the clip's size is the wrong\n             * resource under the same handle, and what the game copies out of\n             * it is not a picture.\n             */\n            bridge_create((ID3D12Device *)self, frame_width, frame_height);\n        }\n        hr = bridge_texture ? S_OK : E_FAIL;\n        if (bridge_texture)\n        {\n            ID3D12Resource_AddRef(bridge_texture);\n            *out = bridge_texture;\n        }\n        LeaveCriticalSection(&frame_lock);\n        return hr;\n    }\n    return real_open_shared_handle(self, handle, iid, out);\n}"
         },
         {
@@ -1155,18 +1620,18 @@
           "symbol": "res_get_shared_handle",
           "note": "On the D3D11 side IDXGIResource::GetSharedHandle returns E_NOTIMPL; the bridge hands out a handle of its own that the D3D12 side recognises.",
           "language": "c",
-          "startLine": 1863,
-          "endLine": 1884,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1863-L1884",
+          "startLine": 1864,
+          "endLine": 1885,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1864-L1885",
           "code": "static HRESULT WINAPI res_get_shared_handle(void *self, HANDLE *handle)\n{\n    HRESULT hr = real_res_get_shared_handle(self, handle);\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"GetSharedHandle -> 0x%08lx%s\", (unsigned long)hr,\n                  (FAILED(hr) && d3d12_bridge_armed) ? \"   (answering BRIDGE_HANDLE)\" : \"\");\n    }\n    /*\n     * Only invent a handle if the side that can recognise it is armed.\n     *\n     * BRIDGE_HANDLE is meaningful to d3d12_open_shared_handle and to nothing\n     * else. Handing it out while that hook is missing turns a clean failure --\n     * the game learns it cannot share, and says so -- into a real D3D12 device\n     * dereferencing 0xD3D12B21D. Nioh 3 crashed exactly that way, because its\n     * D3D12 arrives through Streamline and the hook had not been placed there\n     * yet. Reporting the original failure is the safe answer.\n     */\n    if (FAILED(hr) && handle && d3d12_bridge_armed) { *handle = BRIDGE_HANDLE; return S_OK; }\n    return hr;\n}"
         }
       ],
-      "cause": "The game asks for D3D-backed decode on a D3D12 renderer; the frames the D3D11 decoder produces never reach the renderer.",
+      "cause": "The cutscenes and skill demonstrations are VP9 in WebM, decoded by IMFSourceReader on a D3D11 device and presented by a D3D12 renderer: the frames the D3D11 decoder produces never reach the renderer; and a stock CrossOver 26.3 ships nothing that opens a WebM, so there the game never opens its videos.",
+      "fix": "A bridge in amd_ags_x64.dll carries each decoded frame across to the D3D12 renderer, and the fix's own reader decodes the VP9, since Preview's decoder draws magenta blocks into it. On CrossOver Preview 27 that is all it needs.",
+      "crossover": "Preview 27 (2026-12-01)",
       "symptom": "`Failed to play movie.`",
-      "fix": "The DYNASTY WARRIORS video bridge, on `amd_ags_x64.dll`",
       "backend": "**D3DMetal**, D3D12 — the opposite of Nioh and Nioh 2",
-      "crossover": "Stable 26.3, on an engine carrying this project's `winegstreamer`; CrossOver Preview 27 through NotProton, with its VP9 decoded by the fix (2026-10-14)",
       "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Nioh-3.md",
       "graphicsBackend": "d3dmetal",
       "gptk": null,
@@ -1208,10 +1673,10 @@
           "symbol": "my_CreateRenderTarget",
           "note": "Wine's d3d9 answers a shared render target with S_OK and a null handle; where it leaves that hole, the bridge hands the game a real shared handle.",
           "language": "c",
-          "startLine": 1437,
-          "endLine": 1466,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/p5s-video-bridge.c#L1437-L1466",
+          "startLine": 1438,
+          "endLine": 1467,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/p5s-video-bridge.c#L1438-L1467",
           "code": "static HRESULT WINAPI my_CreateRenderTarget(void *self, UINT w, UINT h, DWORD fmt,\n                                            DWORD ms, DWORD msq, BOOL lockable,\n                                            void **surface, HANDLE *shared)\n{\n    HRESULT hr = real_CreateRenderTarget(self, w, h, fmt, ms, msq, lockable, surface, shared);\n    note_shared(\"CreateRenderTarget\", w, h, fmt, hr, shared);\n    /* Only where Wine left a hole: it succeeded and shared nothing. */\n    if (SUCCEEDED(hr) && shared && !*shared && make_sidecar(w, h))\n    {\n        static LONG said;\n        *shared = sidecar_handle;\n        sidecar_w = w; sidecar_h = h;\n        if (surface && *surface)\n        {\n            static void *su;\n            void **vt;\n            shared_surface = *surface;\n            vt = *(void ***)shared_surface;\n            real_SurfUnlock = (HRESULT (WINAPI *)(void *))vt[SLOT_SURF_UNLOCKRECT];\n            if (!watch_write_path || !patch_slot(\"surface UnlockRect\", shared_surface,\n                    SLOT_SURF_UNLOCKRECT, (void *)my_SurfUnlock, &su))\n                real_SurfUnlock = NULL;\n        }\n        if (InterlockedIncrement(&said) == 1)\n            logf_(\"  handed the game a real shared handle %p instead of null -- \"\n                  \"nothing copies into it yet; this only asks whether the game \"\n                  \"then carries on\", sidecar_handle);\n    }\n    return hr;\n}"
         }
       ],
@@ -1314,10 +1779,10 @@
           "symbol": "my_CreateRenderTarget",
           "note": "Wine's d3d9 answers a shared render target with S_OK and a null handle; where it leaves that hole, the bridge hands the game a real shared handle.",
           "language": "c",
-          "startLine": 1437,
-          "endLine": 1466,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/p5s-video-bridge.c#L1437-L1466",
+          "startLine": 1438,
+          "endLine": 1467,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/p5s-video-bridge.c#L1438-L1467",
           "code": "static HRESULT WINAPI my_CreateRenderTarget(void *self, UINT w, UINT h, DWORD fmt,\n                                            DWORD ms, DWORD msq, BOOL lockable,\n                                            void **surface, HANDLE *shared)\n{\n    HRESULT hr = real_CreateRenderTarget(self, w, h, fmt, ms, msq, lockable, surface, shared);\n    note_shared(\"CreateRenderTarget\", w, h, fmt, hr, shared);\n    /* Only where Wine left a hole: it succeeded and shared nothing. */\n    if (SUCCEEDED(hr) && shared && !*shared && make_sidecar(w, h))\n    {\n        static LONG said;\n        *shared = sidecar_handle;\n        sidecar_w = w; sidecar_h = h;\n        if (surface && *surface)\n        {\n            static void *su;\n            void **vt;\n            shared_surface = *surface;\n            vt = *(void ***)shared_surface;\n            real_SurfUnlock = (HRESULT (WINAPI *)(void *))vt[SLOT_SURF_UNLOCKRECT];\n            if (!watch_write_path || !patch_slot(\"surface UnlockRect\", shared_surface,\n                    SLOT_SURF_UNLOCKRECT, (void *)my_SurfUnlock, &su))\n                real_SurfUnlock = NULL;\n        }\n        if (InterlockedIncrement(&said) == 1)\n            logf_(\"  handed the game a real shared handle %p instead of null -- \"\n                  \"nothing copies into it yet; this only asks whether the game \"\n                  \"then carries on\", sidecar_handle);\n    }\n    return hr;\n}"
         }
       ],
@@ -1338,14 +1803,18 @@
       "executable": "PBZ.exe",
       "carrierDirectory": "platform/steam",
       "alsoRuns": [],
-      "summary": "Never opens a window under Rosetta: its Denuvo checks the CPU for instructions Rosetta does not have. The Wine modules' ntdll shows them to this executable alone, it loads Microsoft's Visual C++ runtime first, and an H.264 decoder that offers NV12 brings back the black menu video.",
+      "summary": "Never opens a window under Rosetta: its Denuvo checks the CPU for instructions Rosetta does not have. The Rosetta improvement's ntdll shows them to this executable alone, it loads Microsoft's Visual C++ runtime first, and an H.264 decoder that offers NV12 brings back the black menu video. In NotProton it also turns on a pipeline cache, so the shaders Metal's own cache has no room for are not compiled again at every start. On NotProton's 41303 runner on Rosetta the improvement is not needed: the fix switches on the shared Engine fixes row for the game (NOTPROTON_MGF_ENGINE=1), whose library shows the protection that CPU, on NotProton's own ntdll; played that way on 2026-11-25.",
       "page": null,
       "installs": [
         "bottles.sh",
-        "msmpeg2vdec-sw.dll"
+        "msmpeg2vdec-sw.dll",
+        "notproton-rosetta-pipeline-cache.dylib",
+        "steam-launch-options.pl"
       ],
       "builtFrom": [
-        "h264-software-decoder.c"
+        "h264-software-decoder.c",
+        "pbz-pipeline-cache/rosetta_pipeline_cache.mm",
+        "pbz-pipeline-cache/pipeline_cache.mm"
       ],
       "license": "GPL-3.0-or-later",
       "credits": [
@@ -1364,12 +1833,12 @@
         {
           "file": "fixes/install-pbz-fix.sh",
           "symbol": null,
-          "note": "Ten values, for PBZ.exe only: the CPUID bits the Wine modules' ntdll adds when asked, Microsoft's Visual C++ runtime loaded before Wine's, and the H.264 decoder below loaded native.",
+          "note": "Ten values, for PBZ.exe only: the CPUID bits the Rosetta improvement's ntdll adds when asked, Microsoft's Visual C++ runtime loaded before Wine's, and the H.264 decoder below loaded native.",
           "language": "bash",
-          "startLine": 171,
-          "endLine": 177,
-          "commit": "e9a36f5924d22e07200569506deb7de381aa9d47",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/e9a36f5924d22e07200569506deb7de381aa9d47/fixes/install-pbz-fix.sh#L171-L177",
+          "startLine": 235,
+          "endLine": 241,
+          "commit": "6403516d8c8911b9694b9472d395f3d2bc77fee7",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/6403516d8c8911b9694b9472d395f3d2bc77fee7/fixes/install-pbz-fix.sh#L235-L241",
           "code": "values() {\n  printf '%s|%s|%s\\n' \"$ENV_KEY\" \"$CPUID_NAME\" \"$CPUID_DATA\"\n  local d\n  for d in $DLLS; do printf '%s|*%s|native,builtin\\n' \"$DLL_KEY\" \"$d\"; done\n  # native,builtin: should the prefix lose our file, CrossOver's decoder loads.\n  printf '%s|*msmpeg2vdec|native,builtin\\n' \"$DLL_KEY\"\n}"
         },
         {
@@ -1393,16 +1862,123 @@
           "commit": "e9a36f5924d22e07200569506deb7de381aa9d47",
           "url": "https://github.com/MathiasKowoll/MacGameFix/blob/e9a36f5924d22e07200569506deb7de381aa9d47/fixes/h264-software-decoder.c#L291-L301",
           "code": "static HRESULT WINAPI decoder_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)\n{\n    struct decoder *decoder = impl(iface);\n\n    if (message == MFT_MESSAGE_SET_D3D_MANAGER && param)\n    {\n        say(\"decoder %p: refused a D3D manager\", decoder);\n        return E_NOTIMPL;\n    }\n    return IMFTransform_ProcessMessage(decoder->inner, message, param);\n}"
+        },
+        {
+          "file": "fixes/install-pbz-fix.sh",
+          "symbol": null,
+          "note": "In a NotProton prefix: the signed plugin renamed into NotProton's plugins folder, a descriptor only when none names its id, and the switch in front of PBZ's own launch options.",
+          "language": "bash",
+          "startLine": 307,
+          "endLine": 331,
+          "commit": "6403516d8c8911b9694b9472d395f3d2bc77fee7",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/6403516d8c8911b9694b9472d395f3d2bc77fee7/fixes/install-pbz-fix.sh#L307-L331",
+          "code": "cache_install() {\n  mkdir -p \"$PLUGINS\"\n  # The library is renamed into place, so a game still running keeps the one it loaded.\n  if ! cmp -s \"$CACHE_LIVE\" \"$CACHE_LIB\"; then\n    if [ -f \"$CACHE_LIVE\" ] && ! cache_lib_ours; then\n      echo \"error: $CACHE_LIVE is a different library; it was not touched.\" >&2\n      return 1\n    fi\n    cp -p \"$CACHE_LIB\" \"$CACHE_LIVE.mgf-new\" && mv -f \"$CACHE_LIVE.mgf-new\" \"$CACHE_LIVE\"\n  fi\n  # One the user wrote stays: NotProton refuses a second descriptor for the same id. Ours, as\n  # this installer writes it with the game's line or without, is brought to what NotProton reads.\n  local named=0 grouped=0 text have\n  np_knows_field improves && named=1\n  np_knows_field group && grouped=1\n  text=\"$(cache_conf_text \"$named\" \"$grouped\")\"; have=\"$(cat \"$CACHE_CONF\" 2>/dev/null || true)\"\n  if ! /usr/bin/grep -lqx \"\\[$CACHE_ID\\]\" \"$PLUGINS\"/*.conf 2>/dev/null \\\n     || { [ \"$have\" != \"$text\" ] && { [ \"$have\" = \"$(cache_conf_text 0 0)\" ] || [ \"$have\" = \"$(cache_conf_text 1 0)\" ] \\\n          || [ \"$have\" = \"$(cache_conf_text 0 1)\" ] || [ \"$have\" = \"$(cache_conf_text 1 1)\" ] \\\n          || [ \"$have\" = \"$(cache_conf_text 1 0 old)\" ]; }; }; then\n    printf '%s\\n' \"$text\" > \"$CACHE_CONF.mgf-new\" && mv -f \"$CACHE_CONF.mgf-new\" \"$CACHE_CONF\"\n  fi\n  cache_options install >/dev/null\n  echo \"  pipeline cache: plugin in NotProton's plugins folder, $CACHE_ID=1 in PBZ's launch options\"\n}"
         }
       ],
-      "symptom": "Under Rosetta one core runs at 100% and no window ever opens. Once it starts, the menu video is black.",
-      "cause": "Its Denuvo checks the CPU for CLFLUSHOPT, CLWB and RDPID, which Rosetta does not have, and expects x86 answers for debug registers and non-canonical addresses. The game also quits on Wine's builtin Visual C++ runtime. Its menu video goes through Unreal's Electra, which takes NV12 only, and CrossOver's H.264 decoder offers no NV12 on macOS while saying it is D3D aware.",
-      "fix": "The Wine modules' ntdll.so (engine patches 0017 and 0018) shows those bits to a process that asks and emulates the instructions; this fix asks for PBZ.exe in the prefix's registry, and loads its Visual C++ runtime native first. A decoder DLL of ours, loaded for PBZ.exe from the prefix's system32, serves Microsoft's H.264 decoder class over CrossOver's and offers NV12 without D3D, as winevideo's patch 0006 does inside Wine. With DLSS available, D3DMetal's NVAPI offers NVIDIA opacity micromaps it cannot build, and the game closes as it loads a level, whatever upscaler is chosen. TSR is recommended, as it ran better than DLSS in play (not measured): turn DLSS off for the game (D3DM_ENABLE_METALFX=0 in NotProton's launch options, or CrossOver's DLSS switch for the bottle) and choose TSR in the game. For DLSS, set D3DM_SUPPORT_DXR=0 (NotProton: the game's launch options; a CrossOver bottle: [EnvironmentVariables] in its cxbottle.conf).",
+      "symptom": "Under Rosetta one core runs at 100% and no window ever opens. Once it starts, the menu video is black. Every start compiles shaders again for minutes.",
+      "cause": "Its Denuvo checks the CPU for CLFLUSHOPT, CLWB and RDPID, which Rosetta does not have, and expects x86 answers for debug registers and non-canonical addresses. The game also quits on Wine's builtin Visual C++ runtime. Its menu video goes through Unreal's Electra, which takes NV12 only, and CrossOver's H.264 decoder offers no NV12 on macOS while saying it is D3D aware. It compiles about 66,000 Metal pipelines as it loads, about 8 GB of GPU code, and Metal's system cache stops at about 1.11 GB a file, so some 40% of them are compiled again at every start.",
+      "fix": "On NotProton's 41303 runner on Rosetta, MacGameFix's shared Engine fixes row, which this fix switches on, shows those bits to the game and emulates the instructions and Denuvo's execution breakpoints, on NotProton's own ntdll (played on 2026-11-25). Elsewhere the Rosetta improvement's ntdll.so (engine patch 0017) does it for a process that asks, and this fix asks for PBZ.exe in the prefix's registry. It also loads the game's Visual C++ runtime native first. A decoder DLL of ours, loaded for PBZ.exe from the prefix's system32, serves Microsoft's H.264 decoder class over CrossOver's and offers NV12 without D3D, as winevideo's patch 0006 does inside Wine. With DLSS available, D3DMetal's NVAPI offers NVIDIA opacity micromaps it cannot build, and the game closes as it loads a level, whatever upscaler is chosen. TSR is recommended, as it ran better than DLSS in play (not measured): turn DLSS off for the game (D3DM_ENABLE_METALFX=0 in NotProton's launch options, or CrossOver's DLSS switch for the bottle) and choose TSR in the game. For DLSS, set D3DM_SUPPORT_DXR=0 (NotProton: the game's launch options; a CrossOver bottle: [EnvironmentVariables] in its cxbottle.conf). In a NotProton prefix it also copies a pipeline cache plugin into NotProton's plugins folder and puts NOTPROTON_ROSETTA_PIPELINE_CACHE=1 in front of the game's Steam launch options (with Steam closed): the plugin keeps every pipeline D3DMetal compiles in a cache of its own, up to 10 GB. Measured on 2026-11-20 with the 41303 runner: the first start with it compiled 65,685 pipelines and wrote 7.9 GB, the next one compiled 113.",
       "backend": "D3DMetal 4 on the Intel side (Rosetta): CrossOver Preview 27, or 26.3 with D3DMetal 4.",
       "crossover": "CrossOver Preview 27 (27.0.0.41073), NotProton runner, 2026-11-01",
       "pageUrl": null,
       "graphicsBackend": "d3dmetal",
       "gptk": "4",
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "Rayman Legends Retold",
+      "installer": "install-rayman-retold-fix.sh",
+      "scope": "folder",
+      "executable": "RaymanLegendsRetold_steam.exe",
+      "carrierDirectory": null,
+      "alsoRuns": [],
+      "summary": "Glows and sparks burst into large bright shapes that flicker. The fix hands the game's three-float particle buffers to D3DMetal as four-float ones, which it reads correctly.",
+      "page": "legacy/wiki/Rayman-Legends-Retold.md",
+      "installs": [
+        "amd_ags_x64-rayman.dll",
+        "pe.pl"
+      ],
+      "builtFrom": [
+        "rayman-retold-fix.c"
+      ],
+      "license": "GPL-3.0-or-later",
+      "excerpts": [
+        {
+          "file": "fixes/rayman-retold-fix.c",
+          "symbol": "four_float_view",
+          "note": "A three-float view's elements are copied into a companion buffer, 16 bytes an element with 1 as the fourth float, and the view is made there as a four-float view. No shader is changed.",
+          "language": "c",
+          "startLine": 174,
+          "endLine": 206,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/rayman-retold-fix.c#L174-L206",
+          "code": "static BOOL four_float_view(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOURCE_VIEW_DESC *desc,\n        D3D12_CPU_DESCRIPTOR_HANDLE h, create_view_fn orig)\n{\n    static const D3D12_RANGE none = { 0, 0 };\n    D3D12_HEAP_PROPERTIES hp; D3D12_HEAP_FLAGS flags;\n    D3D12_RESOURCE_DESC rd;\n    D3D12_SHADER_RESOURCE_VIEW_DESC four = *desc;\n    UINT64 first = desc->Buffer.FirstElement;\n    UINT n = desc->Buffer.NumElements;\n    struct companion *c;\n    void *base = NULL;\n    BOOL ok = FALSE;\n\n    memset(&hp, 0, sizeof(hp)); memset(&rd, 0, sizeof(rd));\n    if (FAILED(ID3D12Resource_GetHeapProperties(res, &hp, &flags)) || hp.Type != D3D12_HEAP_TYPE_UPLOAD) return FALSE;\n    res->lpVtbl->GetDesc(res, &rd);\n    if (rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || (first + n) * 12 > rd.Width) return FALSE;\n\n    EnterCriticalSection(&copy_lock);\n    if ((c = companion_of(dev, res, rd.Width)) && SUCCEEDED(ID3D12Resource_Map(res, 0, NULL, &base)) && base)\n    {\n        copy3to4((const float *)((const char *)base + first * 12), c->mem + first * 4, n);\n        ID3D12Resource_Unmap(res, 0, &none);\n        four.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;\n        orig(dev, c->copy, &four, h);\n        ok = TRUE;\n        if (InterlockedIncrement(&copies_made) == 1)\n            log_msg(\"first three-float view: %u elements from %llu, served from a four-float copy\", n,\n                    (unsigned long long)first);\n    }\n    LeaveCriticalSection(&copy_lock);\n    return ok;\n}"
+        },
+        {
+          "file": "fixes/rayman-retold-fix.c",
+          "symbol": "companion_of",
+          "note": "One companion for each buffer the game makes such views of. An element's place in it depends on its index alone, so it follows whatever the game does with its own buffer.",
+          "language": "c",
+          "startLine": 140,
+          "endLine": 171,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/rayman-retold-fix.c#L140-L171",
+          "code": "static struct companion *companion_of(ID3D12Device *dev, ID3D12Resource *res, UINT64 width)\n{\n    static const D3D12_HEAP_PROPERTIES upload = { D3D12_HEAP_TYPE_UPLOAD, 0, 0, 0, 0 };\n    D3D12_RESOURCE_DESC bd;\n    struct companion *c;\n    ID3D12Resource *copy = NULL;\n    void *mem = NULL;\n    unsigned int i;\n    for (i = 0; i < companion_n; i++)\n        if (companions[i].src == res && companions[i].width == width) return &companions[i];\n    memset(&bd, 0, sizeof(bd));\n    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;\n    bd.Width = (width / 12 + 1) * 16;\n    bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1;\n    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;\n    if (FAILED(ID3D12Device_CreateCommittedResource(dev, &upload, D3D12_HEAP_FLAG_NONE, &bd,\n            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void **)&copy)) || !copy)\n        return NULL;\n    if (FAILED(ID3D12Resource_Map(copy, 0, NULL, &mem)) || !mem) { ID3D12Resource_Release(copy); return NULL; }\n    for (i = 0; i < companion_n; i++) if (companions[i].src == res) break;      /* same address, another size */\n    if (i == companion_n)\n    {\n        if (companion_n < ARRAYSIZE(companions)) i = companion_n++;\n        else i = companion_next++ % ARRAYSIZE(companions);\n    }\n    c = &companions[i];\n    if (c->copy) ID3D12Resource_Release(c->copy);\n    c->src = res; c->width = width; c->copy = copy; c->mem = mem;\n    log_msg(\"companion %ld: for a buffer of %llu bytes\", InterlockedIncrement(&companions_made),\n            (unsigned long long)width);\n    return c;\n}"
+        }
+      ],
+      "symptom": "Glows, light shafts and sparks -- around lums, portals and cages -- are drawn away from where they belong: blurred discs beside their object, or large bright polygons and streaks that burst out for a frame and change every frame",
+      "cause": "The vertex shaders fetch each particle's position and direction from `DXGI_FORMAT_R32G32B32_FLOAT` buffer views, and D3DMetal serves those as two floats an element with z = 0",
+      "fix": "Each buffer the game makes such a view of is copied into a four-float one as the view is made, and the view is made there; no shader is changed",
+      "backend": "**D3DMetal** with D3D12 (`RaymanLegendsRetold_steam.exe -dx12`), through Streamline",
+      "crossover": "Preview 27 through NotProton (Rosetta), Game Porting Toolkit 4.0b3, M4 Max, Steam build 26720422 (2026-12-03)",
+      "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Rayman-Legends-Retold.md",
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "Red Dead Redemption 2",
+      "installer": "install-rdo-tcp.sh",
+      "scope": "prefix",
+      "executable": "RDR2.exe",
+      "carrierDirectory": "",
+      "alsoRuns": [],
+      "summary": "Red Dead Online never connects to its servers on a Mac: its TCP connections have to be made without TCP options. This switches on NotProton's Red Dead Online row for the game, whose library does that for this game alone. Quit Steam before installing. NotProton with CrossOver Preview 41303 (Rosetta) only; not yet played with the row.",
+      "page": null,
+      "installs": [
+        "bottles.sh",
+        "steam-launch-options.pl"
+      ],
+      "builtFrom": [],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "NotProton's creator",
+          "url": "https://github.com/NotProtonNot/NotProton",
+          "note": "Found that Red Dead Online needs its TCP connections made without TCP options and wrote the fix: first for wineserver (engine patch 0037 set it from ntdll), then as the NotProton plugin tcp-noopt.dylib, which MacGameFix carries and this fix switches on."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/install-rdo-tcp.sh",
+          "symbol": null,
+          "note": "The fix is NOTPROTON_TCP_NOOPT=1 in the game's launch options; it needs NotProton's Red Dead Online row and the library it names.",
+          "language": "bash",
+          "startLine": 123,
+          "endLine": 134,
+          "commit": "6403516d8c8911b9694b9472d395f3d2bc77fee7",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/6403516d8c8911b9694b9472d395f3d2bc77fee7/fixes/install-rdo-tcp.sh#L123-L134",
+          "code": "options() { /usr/bin/perl \"$HERE/steam-launch-options.pl\" \"$1\" \"$APPID\" \"$JOURNAL\" \"$ID=1\" \"NOTPROTON_RUNNER_VARIANT=$VARIANT_ID\"; }\n# The row MacGameFix keeps in NotProton's plugins folder (NotProtonPlugins.swift), or one\n# NotProton ships under the same id, with the library it names.\nrow_ok() {\n  local conf lib\n  [ -f \"$NP_SUPPORT/plugin-host.dylib\" ] || return 1\n  conf=\"$(/usr/bin/grep -lx \"\\[$ID\\]\" \"$PLUGINS\"/*.conf 2>/dev/null | head -1)\"\n  [ -n \"$conf\" ] || return 1\n  lib=\"$(/usr/bin/sed -n \"/^\\[$ID\\]/,/^\\[/s|^requires = ||p\" \"$conf\" | head -1)\"\n  [ -n \"$lib\" ] && [ -f \"$HOME/$lib\" ]\n}\nNOROW=\"NotProton's Red Dead Online row is not in its plugins folder: it needs NotProton's plugin host (no NotProton release has it yet, 1.2.9 being the latest; a NotProton built from its plugin-pt3 branch does), and MacGameFix puts the row in place (Improvements, Put in Place)\""
+        }
+      ],
+      "symptom": "Red Dead Online never connects to its servers; the story mode plays.",
+      "cause": "Its TCP connections to Rockstar's servers have to be made without TCP options, which macOS sends by default (MSS, window scale, SACK, timestamps).",
+      "fix": "NotProton's Red Dead Online row, whose library tcp-noopt.dylib (NotProton's creator's, carried by MacGameFix) sets macOS's TCP_NOOPT on the game's sockets before they connect, from outside ntdll. This fix switches the row on for the game with NOTPROTON_TCP_NOOPT=1 in its launch options. Without window scaling a connection keeps at most 64 KB in flight, so it is only for this game. Played on 2026-11-20 with engine patch 0037, which did the same inside ntdll.so: Red Dead Online, which never connected on that Mac, reached its online world. The row's library was checked on 2026-11-26 on NotProton's 41303 runner with NotProton's ntdll.so; not yet played with it.",
+      "backend": "Any: the fix is in the network, not the graphics.",
+      "crossover": "CrossOver Preview 27 (27.0.0.41303), NotProton runner on Rosetta, 2026-11-20 (0037); row checked 2026-11-26",
+      "pageUrl": null,
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
       "notNeededFromGptk": null
     },
     {
@@ -1436,10 +2012,10 @@
           "symbol": "my_create",
           "note": "When Media Foundation refuses a video (VC-1 in ASF, which no CrossOver decodes), the stream is handed to the fix's own ASF reader instead.",
           "language": "c",
-          "startLine": 109,
-          "endLine": 125,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/mf-reader-fallback.c#L109-L125",
+          "startLine": 110,
+          "endLine": 126,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/mf-reader-fallback.c#L110-L126",
           "code": "static HRESULT WINAPI my_create(void *stream, void *attrs, void **reader)\n{\n    static LONG calls, ours;\n    HRESULT hr = real_create(stream, attrs, reader);\n    LONG n = InterlockedIncrement(&calls);\n    if (n == 1) logf_(\"MFCreateSourceReaderFromByteStream -> 0x%08lx (first call)\", hr);\n    if (FAILED(hr) && stream && reader && load_asf_reader_())\n    {\n        HRESULT mine = asf_reader_create(stream, attrs, reader);\n        LONG k = InterlockedIncrement(&ours);\n        if (k <= 5 || FAILED(mine))\n            logf_(\"Media Foundation refused a stream (0x%08lx); our ASF reader -> 0x%08lx (%ld so far)\",\n                  hr, mine, k);\n        if (SUCCEEDED(mine)) hr = mine;\n    }\n    return hr;\n}"
         }
       ],
@@ -1484,10 +2060,10 @@
           "symbol": "my_create",
           "note": "When Media Foundation refuses a video (VC-1 in ASF, which no CrossOver decodes), the stream is handed to the fix's own ASF reader instead.",
           "language": "c",
-          "startLine": 109,
-          "endLine": 125,
-          "commit": "fd82acba69ac668e14f53027e22e21eb1346dc52",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/fd82acba69ac668e14f53027e22e21eb1346dc52/fixes/mf-reader-fallback.c#L109-L125",
+          "startLine": 110,
+          "endLine": 126,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/mf-reader-fallback.c#L110-L126",
           "code": "static HRESULT WINAPI my_create(void *stream, void *attrs, void **reader)\n{\n    static LONG calls, ours;\n    HRESULT hr = real_create(stream, attrs, reader);\n    LONG n = InterlockedIncrement(&calls);\n    if (n == 1) logf_(\"MFCreateSourceReaderFromByteStream -> 0x%08lx (first call)\", hr);\n    if (FAILED(hr) && stream && reader && load_asf_reader_())\n    {\n        HRESULT mine = asf_reader_create(stream, attrs, reader);\n        LONG k = InterlockedIncrement(&ours);\n        if (k <= 5 || FAILED(mine))\n            logf_(\"Media Foundation refused a stream (0x%08lx); our ASF reader -> 0x%08lx (%ld so far)\",\n                  hr, mine, k);\n        if (SUCCEEDED(mine)) hr = mine;\n    }\n    return hr;\n}"
         }
       ],
@@ -1576,10 +2152,10 @@
           "symbol": "refuse",
           "note": "tholtman1-del's rule: a geometry-shader pipeline that streams out, or has no pixel shader, is refused.",
           "language": "c",
-          "startLine": 101,
-          "endLine": 112,
-          "commit": "8b3a7abe54860cc4ac90c78825390086849cf16a",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/8b3a7abe54860cc4ac90c78825390086849cf16a/fixes/w3-streamout-fix.c#L101-L112",
+          "startLine": 102,
+          "endLine": 113,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/w3-streamout-fix.c#L102-L113",
           "code": "static BOOL refuse(BOOL gs, BOOL ps, UINT so_entries)\n{\n#ifdef W3_RTPROBE\n    if (allow_gs_without_ps && gs && !so_entries && !ps)\n    {\n        logline(\"let through geometry-shader pipeline %ld with no pixel shader and no stream output\",\n                InterlockedIncrement(&let_through));\n        return FALSE;\n    }\n#endif\n    return gs && (so_entries || !ps);\n}"
         },
         {
@@ -1587,10 +2163,10 @@
           "symbol": "my_gfx",
           "note": "The refusal: E_INVALIDARG before the pipeline reaches Apple's shader converter, which crashed on it and left the game deadlocked on a black screen.",
           "language": "c",
-          "startLine": 119,
-          "endLine": 139,
-          "commit": "8b3a7abe54860cc4ac90c78825390086849cf16a",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/8b3a7abe54860cc4ac90c78825390086849cf16a/fixes/w3-streamout-fix.c#L119-L139",
+          "startLine": 120,
+          "endLine": 140,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/w3-streamout-fix.c#L120-L140",
           "code": "static HRESULT WINAPI my_gfx(void *dev, const void *desc, REFIID iid, void **out)\n{\n    const char *d = desc;\n    InterlockedIncrement(&seen_gfx);\n    if (d && refuse(has_shader(d + 72), has_shader(d + 24), *(const UINT *)(d + 96)))\n    {\n        LONG n = InterlockedIncrement(&refused);\n        logline(\"refused stream-output pipeline %ld (graphics desc, %u entries)\", n, *(const UINT *)(d + 96));\n        if (out) *out = NULL;\n        return E_INVALIDARG;\n    }\n#ifdef W3_RTPROBE\n    {\n        HRESULT hr = real_gfx(dev, desc, iid, out);\n        if (FAILED(hr)) logline(\"CreateGraphicsPipelineState failed: %08lx\", (unsigned long)hr);\n        return hr;\n    }\n#else\n    return real_gfx(dev, desc, iid, out);\n#endif\n}"
         },
         {
@@ -1598,10 +2174,10 @@
           "symbol": "allow_frame_generation",
           "note": "The game's DLSS-G check stops reading the flag its Wine check sets, so the menu offers frame generation; the flag stays set and ray tracing stays off.",
           "language": "c",
-          "startLine": 809,
-          "endLine": 843,
-          "commit": "8b3a7abe54860cc4ac90c78825390086849cf16a",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/8b3a7abe54860cc4ac90c78825390086849cf16a/fixes/w3-streamout-fix.c#L809-L843",
+          "startLine": 810,
+          "endLine": 844,
+          "commit": "3b57a4e5e98efbe027806aecdff40ac7eacb9c25",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/3b57a4e5e98efbe027806aecdff40ac7eacb9c25/fixes/w3-streamout-fix.c#L810-L844",
           "code": "static void allow_frame_generation(void)\n{\n    static const unsigned char head[] = { 0xc6, 0x41, 0x1a, 0x00, 0x48, 0x8b, 0xd9, 0x80, 0x3d };\n    unsigned char *exe = (unsigned char *)GetModuleHandleW(NULL), *found = NULL;\n    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(exe + ((IMAGE_DOS_HEADER *)exe)->e_lfanew);\n    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);\n    int i, count = 0;\n    DWORD old;\n    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++)\n    {\n        unsigned char *p = exe + sec->VirtualAddress, *end;\n        if (!(sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) || sec->Misc.VirtualSize < 32) continue;\n        end = p + sec->Misc.VirtualSize - 16;\n        while (p < end && (p = memchr(p, 0xc6, (size_t)(end - p))))\n        {\n            /* head, a 32-bit displacement, the 0 it is compared with, and je rel8 */\n            if (!memcmp(p, head, sizeof(head)) && p[13] == 0x00 && p[14] == 0x74) { found = p + 14; count++; }\n            p++;\n        }\n    }\n    if (count != 1)\n    {\n        logline(\"frame generation: the DLSS-G check was found %d times, not once; left as it is\", count);\n        return;\n    }\n    if (!VirtualProtect(found, 1, PAGE_EXECUTE_READWRITE, &old))\n    {\n        logline(\"frame generation: the DLSS-G check at witcher3.exe+0x%lx could not be written\", (unsigned long)(found - exe));\n        return;\n    }\n    *found = 0xeb;\n    VirtualProtect(found, 1, old, &old);\n    FlushInstructionCache(GetCurrentProcess(), found, 1);\n    logline(\"frame generation: the DLSS-G check at witcher3.exe+0x%lx no longer reads the Wine flag\", (unsigned long)(found - exe));\n}"
         }
       ],
@@ -1648,10 +2224,10 @@
           "symbol": null,
           "note": "The one value in the bottle or prefix, for this executable alone: Wine loads the d3d11.dll beside the game first.",
           "language": "bash",
-          "startLine": 154,
-          "endLine": 156,
-          "commit": "57495a65ee8f8e2e098a1a37d97aeafbdd76fe0b",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/57495a65ee8f8e2e098a1a37d97aeafbdd76fe0b/fixes/install-wolf-fix.sh#L154-L156",
+          "startLine": 171,
+          "endLine": 173,
+          "commit": "b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/b3ee1a0fe3a5fe73611aaad5f0ca4e9546447251/fixes/install-wolf-fix.sh#L171-L173",
           "code": "echo \"[2/2] telling Wine to load it, for this game only\"\nuser_reg_edit \"$PLACE\" set \"$KEY\" d3d11 \"native,builtin\" || {\n  echo \"error: could not write the override into $PLACE/user.reg\" >&2; exit 1; }"
         }
       ],
@@ -1748,6 +2324,106 @@
       "notNeededFromGptk": null
     },
     {
+      "title": "Town to City",
+      "installer": "install-runtime-fix.sh",
+      "scope": "folder",
+      "executable": "TownToCity-Win64-Shipping.exe",
+      "carrierDirectory": "Engine/Binaries/ThirdParty/Ogg/Win64",
+      "alsoRuns": [],
+      "summary": "Unreal Engine 5 titles that crash on the first cutscene. The carrier sits under a compiler-named subfolder, which the script discovers rather than assumes.",
+      "page": null,
+      "installs": [
+        "libogg_64.dll",
+        "pe.pl"
+      ],
+      "builtFrom": [
+        "ue5-media-fix.c"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "NotProtonNot",
+          "url": "https://github.com/NotProtonNot",
+          "note": "NotProton's creator added the game to the Unreal fix and handed us the change."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/ue5-media-fix.c",
+          "symbol": "install_node_guard",
+          "note": "The adapter-node walk is guarded: a node the adapter does not have is refused instead of walked.",
+          "language": "c",
+          "startLine": 2441,
+          "endLine": 2449,
+          "commit": "d76a5e872719d6e0bf4e7781a05aac90d18d0532",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/d76a5e872719d6e0bf4e7781a05aac90d18d0532/fixes/ue5-media-fix.c#L2441-L2449",
+          "code": "static void install_node_guard(void)\n{\n    real_CreateDXGIFactory  = hook_import(\"dxgi.dll\", \"CreateDXGIFactory\",  my_CreateDXGIFactory);\n    real_CreateDXGIFactory1 = hook_import(\"dxgi.dll\", \"CreateDXGIFactory1\", my_CreateDXGIFactory1);\n    real_CreateDXGIFactory2 = hook_import(\"dxgi.dll\", \"CreateDXGIFactory2\", my_CreateDXGIFactory2);\n    logf_(\"node guard: %s\",\n          (real_CreateDXGIFactory || real_CreateDXGIFactory1 || real_CreateDXGIFactory2)\n          ? \"armed\" : \"this game creates no DXGI factory by name\");\n}"
+        }
+      ],
+      "symptom": "The game freezes on D3DMetal 3.0 and 4.0b2.",
+      "fix": "Only the adapter-node guard of the Unreal fix. Electra's VPx threshold and its H.264 NV12 path stay as the game ships them: with them on, the menu's background video lost its colours and a small H.264 video wrote past its buffer.",
+      "backend": "D3DMetal, through NotProton.",
+      "cause": "Those D3DMetal versions freeze on a video memory question about a GPU node the Mac does not have; the guard refuses the node. The other two halves were tried on 2026-11-22 on CrossOver Preview 41303 with D3DMetal 4.0b3, one change at a time: the VPx change sends the background video down Electra's older output path, whose colour planes come out wrong, and the NV12 change lets a video that changes size from 1920x1080 to 464x256 as it starts overrun its buffer. With the guard alone the game played there and nothing stopped.",
+      "crossover": null,
+      "pageUrl": null,
+      "graphicsBackend": "d3dmetal",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
+      "title": "WARRIORS OROCHI 3 Ultimate Definitive Edition",
+      "installer": "install-wo3u-bridge.sh",
+      "scope": "folder",
+      "executable": "WO3U.exe",
+      "carrierDirectory": null,
+      "summary": "Videos are black. They are WMV9 with WMA Pro, which the fix decodes itself where the engine cannot, and the game shares their surface between D3D9 and D3D11, which Wine cannot. Runs on DXMT only.",
+      "page": null,
+      "installs": [
+        "mgvf-asf-reader-LICENCES.md",
+        "mgvf-asf-reader.dll",
+        "pe.pl",
+        "steam_api64-wo3u.dll"
+      ],
+      "builtFrom": [
+        "p5s-video-bridge.c",
+        "asf-reader.c",
+        "wmv-dmo.c",
+        "wm-reader.c",
+        "dshow-graph.c"
+      ],
+      "license": "GPL-3.0-or-later",
+      "credits": [
+        {
+          "name": "TLin-Y",
+          "url": "https://github.com/TLin-Y",
+          "note": "Reported the black videos in issue 2 with a Media Foundation log that showed the game opening its startup video as ASF through MFCreateSourceReaderFromByteStream."
+        }
+      ],
+      "excerpts": [
+        {
+          "file": "fixes/p5s-video-bridge.c",
+          "symbol": "my_CreateRenderTarget",
+          "note": "Wine's d3d9 answers a shared render target with S_OK and a null handle; where it leaves that hole, the bridge hands the game a real shared handle.",
+          "language": "c",
+          "startLine": 1438,
+          "endLine": 1467,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/p5s-video-bridge.c#L1438-L1467",
+          "code": "static HRESULT WINAPI my_CreateRenderTarget(void *self, UINT w, UINT h, DWORD fmt,\n                                            DWORD ms, DWORD msq, BOOL lockable,\n                                            void **surface, HANDLE *shared)\n{\n    HRESULT hr = real_CreateRenderTarget(self, w, h, fmt, ms, msq, lockable, surface, shared);\n    note_shared(\"CreateRenderTarget\", w, h, fmt, hr, shared);\n    /* Only where Wine left a hole: it succeeded and shared nothing. */\n    if (SUCCEEDED(hr) && shared && !*shared && make_sidecar(w, h))\n    {\n        static LONG said;\n        *shared = sidecar_handle;\n        sidecar_w = w; sidecar_h = h;\n        if (surface && *surface)\n        {\n            static void *su;\n            void **vt;\n            shared_surface = *surface;\n            vt = *(void ***)shared_surface;\n            real_SurfUnlock = (HRESULT (WINAPI *)(void *))vt[SLOT_SURF_UNLOCKRECT];\n            if (!watch_write_path || !patch_slot(\"surface UnlockRect\", shared_surface,\n                    SLOT_SURF_UNLOCKRECT, (void *)my_SurfUnlock, &su))\n                real_SurfUnlock = NULL;\n        }\n        if (InterlockedIncrement(&said) == 1)\n            logf_(\"  handed the game a real shared handle %p instead of null -- \"\n                  \"nothing copies into it yet; this only asks whether the game \"\n                  \"then carries on\", sidecar_handle);\n    }\n    return hr;\n}"
+        }
+      ],
+      "cause": "CrossOver has no WVC1 or WMA Pro decoder, so Media Foundation refuses the game's videos; and the D3D9Ex render target the game shares with its D3D11 renderer comes back with a null share handle, so the game drops each reader before reading a frame.",
+      "symptom": "The startup and story videos stay black.",
+      "fix": "A proxy steam_api64.dll (the Persona 5 Strikers and Nioh bridge) hands the game a real shared handle from a DXMT texture and copies each frame into the texture the game opens on its own device; mgvf-asf-reader.dll decodes the stream Media Foundation refuses, with FFmpeg.",
+      "backend": "DXMT only, through NotProton; on D3DMetal the share handle stays null.",
+      "alsoRuns": [],
+      "crossover": null,
+      "pageUrl": null,
+      "graphicsBackend": "dxmt",
+      "gptk": null,
+      "notNeededFromGptk": null
+    },
+    {
       "title": "Wo Long: Fallen Dynasty",
       "installer": "install-dwo-bridge.sh",
       "scope": "folder",
@@ -1771,10 +2447,10 @@
           "symbol": "d3d12_open_shared_handle",
           "note": "The D3D12 renderer opens the handle of a frame decoded on the D3D11 device; the bridge answers with a texture on the game's own device that carries the frame across.",
           "language": "c",
-          "startLine": 2163,
-          "endLine": 2215,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L2163-L2215",
+          "startLine": 2164,
+          "endLine": 2216,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L2164-L2216",
           "code": "static HRESULT WINAPI d3d12_open_shared_handle(void *self, HANDLE handle,\n                                               REFIID iid, void **out)\n{\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"D3D12 OpenSharedHandle %p %s%s\", handle, guid_text_(iid),\n                  handle == BRIDGE_HANDLE ? \"   << ours\" : \"\");\n    }\n    if (handle == BRIDGE_HANDLE)\n    {\n        HRESULT hr;\n        if (!out) return E_INVALIDARG;\n        *out = NULL;\n        if (!IsEqualGUID(iid, &IID_ID3D12Resource)) return E_NOINTERFACE;\n\n        EnterCriticalSection(&frame_lock);\n        /* A new clip of another size: the game has made a new texture and is\n         * opening it now, so this is the one moment the bridge can change size.\n         * Handing back the old one leaves the game drawing from a texture no\n         * frame of this clip can be written into. */\n        if (bridge_texture && frame_width && frame_height &&\n            (texture_width != frame_width || texture_height != frame_height))\n        {\n            logf_(\"bridge: the game opens a %ux%u clip on a %ux%u bridge; rebuilding\",\n                  frame_width, frame_height, texture_width, texture_height);\n            bridge_destroy();\n        }\n        if (!bridge_texture && frame_width && frame_height)\n        {\n            /*\n             * The size the game asked to share, when it said one.\n             *\n             * The handle it passes belongs to a texture it created itself, and\n             * what comes back has to describe that texture -- not the clip.\n             * Kingdom Hearts shares a 2048x1080 surface to carry a 1920x1080\n             * frame, so a texture built to the clip's size is the wrong\n             * resource under the same handle, and what the game copies out of\n             * it is not a picture.\n             */\n            bridge_create((ID3D12Device *)self, frame_width, frame_height);\n        }\n        hr = bridge_texture ? S_OK : E_FAIL;\n        if (bridge_texture)\n        {\n            ID3D12Resource_AddRef(bridge_texture);\n            *out = bridge_texture;\n        }\n        LeaveCriticalSection(&frame_lock);\n        return hr;\n    }\n    return real_open_shared_handle(self, handle, iid, out);\n}"
         },
         {
@@ -1782,18 +2458,18 @@
           "symbol": "res_get_shared_handle",
           "note": "On the D3D11 side IDXGIResource::GetSharedHandle returns E_NOTIMPL; the bridge hands out a handle of its own that the D3D12 side recognises.",
           "language": "c",
-          "startLine": 1863,
-          "endLine": 1884,
-          "commit": "f57c3f6131cd9252c7f6f464078ff11a95c5db94",
-          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/f57c3f6131cd9252c7f6f464078ff11a95c5db94/fixes/dwo-video-bridge.c#L1863-L1884",
+          "startLine": 1864,
+          "endLine": 1885,
+          "commit": "a14823fe023640413b9a758733fc4797d8a25511",
+          "url": "https://github.com/MathiasKowoll/MacGameFix/blob/a14823fe023640413b9a758733fc4797d8a25511/fixes/dwo-video-bridge.c#L1864-L1885",
           "code": "static HRESULT WINAPI res_get_shared_handle(void *self, HANDLE *handle)\n{\n    HRESULT hr = real_res_get_shared_handle(self, handle);\n    {\n        static LONG told;\n        if (InterlockedIncrement(&told) <= 12)\n            logf_(\"GetSharedHandle -> 0x%08lx%s\", (unsigned long)hr,\n                  (FAILED(hr) && d3d12_bridge_armed) ? \"   (answering BRIDGE_HANDLE)\" : \"\");\n    }\n    /*\n     * Only invent a handle if the side that can recognise it is armed.\n     *\n     * BRIDGE_HANDLE is meaningful to d3d12_open_shared_handle and to nothing\n     * else. Handing it out while that hook is missing turns a clean failure --\n     * the game learns it cannot share, and says so -- into a real D3D12 device\n     * dereferencing 0xD3D12B21D. Nioh 3 crashed exactly that way, because its\n     * D3D12 arrives through Streamline and the hook had not been placed there\n     * yet. Reporting the original failure is the safe answer.\n     */\n    if (FAILED(hr) && handle && d3d12_bridge_armed) { *handle = BRIDGE_HANDLE; return S_OK; }\n    return hr;\n}"
         }
       ],
-      "cause": "The video is decoded on a D3D11 device and presented by a D3D12 renderer; the game negotiates a player, is told yes and tears it down, never reading a sample, because the frame has no way across.",
-      "symptom": "The cutscene runs with sound and no picture",
-      "fix": "The DYNASTY WARRIORS bridge, on `libxess.dll`",
+      "cause": "The cutscenes are WebM decoded by IMFSourceReader on a D3D11 device and presented by a D3D12 renderer: the game negotiates a player, is told yes and tears it down, never reading a sample, because the frame has no way across; and a stock CrossOver 26.3 ships no demuxer that opens a WebM.",
+      "fix": "A bridge in libxess.dll answers the shared handle of each decoded frame and carries it across to the D3D12 renderer. On CrossOver Preview 27 that is all it needs.",
+      "crossover": "Preview 27 (2026-12-01)",
+      "symptom": "The cutscene runs with sound and no picture, and Skip does nothing",
       "backend": "**D3DMetal**, D3D12",
-      "crossover": "Stable 26.3, on a copy of it carrying this project's `winegstreamer` (2026-08-31)",
       "pageUrl": "https://github.com/MathiasKowoll/MacGameFix/blob/main/legacy/wiki/Wo-Long-Fallen-Dynasty.md",
       "graphicsBackend": "d3dmetal",
       "gptk": null,

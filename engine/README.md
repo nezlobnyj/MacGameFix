@@ -82,14 +82,6 @@ changes reach a game that is running:
 |---|---|---|
 | `0014-winebus-trigger-replace-and-live-settings.patch` | `winebus.so` | With `trigger_r2_replace=on` or `trigger_l2_replace=on` and an effect chosen for that trigger, the game's effects on it are rewritten: an effect the game turns on becomes the chosen one (or its second, while the other trigger is held), and one it turns off stays off; a `rumble` or `recoil` effect follows the motors while the game's is on. Until the game writes an effect on that trigger the chosen one applies as without the option, so a game that sets none is not changed. While a pad sends input, `pad.d/<game>.conf` and `pad.conf` are looked at once a second (their modification times), and when either changed every line is read again: the trigger effects are put on the pad at once, a trigger whose effect was ours and is now off is released, a trigger the game had taken follows the new choice until the game writes again, and the marker file follows. |
 
-With `diagnostics=on` the input rate filled most of the log: a line every 2 s
-for each pad, 9,589 of 21,889 lines on 2026-10-23. One more patch says it once a
-minute:
-
-| Patch | Module | Change |
-|---|---|---|
-| `0015-winebus-input-rate-once-a-minute.patch` | `winebus.so` | The pad's input reports are still counted in windows of 2 s, but said once a minute: the reports, the average rate, the lowest and highest window, and the longest gap between two. A window is still said at once when it is the pad's first (the app reads a session's connection from it) or when it has a gap of 100 ms or more. |
-
 Over Bluetooth the writer took the motors from any game report with a rumble flag,
 and a report with 0x02 alone (stay in the rumble mode) carries no motor values.
 One more patch reads the flags the way the pad does on a cable:
@@ -97,6 +89,16 @@ One more patch reads the flags the way the pad does on a cable:
 | Patch | Module | Change |
 |---|---|---|
 | `0016-winebus-rumble-flag-0x02-keeps-the-motors.patch` | `winebus.so` | A game report sets the motors over Bluetooth only with 0x01 of the first flag byte (or the improved emulation's 0x04 of byte 39); with 0x02 alone the pad keeps rumbling with the values it has; with neither the emulated rumble ends, as before. Grand Theft Auto V Enhanced rumbles with 0x03 and updates its lights and triggers with 0x02 and the motors at 0: on a cable it vibrates, and over Bluetooth every rumble stopped within a few milliseconds (2026-10-26). The log's motor rises and falls, and the trigger effects that follow the motors, read the flags the same way. |
+
+`winebus.so` and `winecoreaudio.so` share one header, `include/wine/mgf_pad.h`
+(added by `0004`): the log, Game Feel's settings files, the game id, the clock,
+the real-time thread and the Bluetooth pads' socket. What only `diagnostics=on`
+says is in a patch of its own, the series' last, so the patches before it hold
+only what a game needs:
+
+| Patch | Module | Change |
+|---|---|---|
+| `0042-controls-diagnostics.patch` | `winebus.so`, `winecoreaudio.so` | With `diagnostics=on`: the pad's input rate (in 2 s windows, said once a minute and at once for a gap of 100 ms or more), when the game's motors rise and fall, each shape of what a game writes, the feature reports it reads and sets, the motor power it sets, the Bluetooth haptics' queue and delay, the haptics' level, and what a game asks of the haptics output and keeps waiting in it. The `observed:` lines MacGameFix reads back are not part of it. |
 
 With `xinput=pad`, `0006` puts the two haptics collections inside the pad's own
 top-level collection instead, so `0007` offers the pad itself to `xinput`, which
@@ -238,7 +240,7 @@ read from their code, not played).
 | `rumble=haptics` | Over Bluetooth, the game's motor values played on the actuators while it plays no haptics of its own: the heavy motor a 65 Hz tone on the left, the light one 160 Hz on the right, ramped per 64-frame block, at the haptics' strength over Bluetooth (`haptics_gain_bluetooth`, `edge_haptics_gain_bluetooth`) up to full scale; at 1× NotProton's bridge synthesizer, sample for sample in a host test. On a cable the pad's own rumble plays. Off (`motors`) by default. |
 | `trigger_r2_with_l2=<effect>[@1-8]`, `trigger_l2_with_r2=<effect>[@1-8]` | A second effect for a trigger while the other is pressed (from 40 of 255, released under 20, read from the pad's input): a weapon on R2 while L2 aims. `off`, the default, keeps the first. |
 | `trigger_r2_replace=on`, `trigger_l2_replace=on` | The chosen effect in place of the game's own, on the game's timing: on while the game's is on, off while it is off (`0014`). Without an effect chosen for that trigger the game's own goes through. `off`, the default, leaves a trigger to a game that sets an effect. |
-| `diagnostics=on` | What a game writes to the pad and reads from it, and a level meter of its haptics, in the log; the pad's input rate once a minute, and at once for a gap of 100 ms or more (`0015`). |
+| `diagnostics=on` | What a game writes to the pad and reads from it, and a level meter of its haptics, in the log; the pad's input rate once a minute, and at once for a gap of 100 ms or more (`0042`). |
 
 The modules log to `/tmp/macgamefix-<uid>/pad.log`, each line naming its game;
 what a game was seen to do (haptics, motors, trigger effects, motor power,
@@ -249,6 +251,13 @@ draft since July 2022, and its author notes it needs MR !359 (mmdevapi) and a
 winebus counterpart.
 
 ## Rosetta's CPU, for copy protection
+
+> From MacGameFix 2.0.0 this improvement is no longer put into a CrossOver: Improvements has
+> no section for it, and the agent neither installs it nor puts it back. NotProton's runners
+> did not use it: there a game gets the same from the **Engine fixes** row. A CrossOver that
+> still has it from an earlier version keeps those files until CrossOver is updated or
+> installed again; `engine-modules.sh <CrossOver> --restore --part=rosetta` takes them out by
+> hand. What follows is what the patches do, which is also what that row does.
 
 Under Rosetta, Phantom Blade Zero's Denuvo spins one core at 100% and never opens
 a window. Rosetta's x86 CPU lacks what the protection checks for, and two of its
@@ -278,9 +287,39 @@ bits were off unless asked for. The rest takes effect only when a
 program meets it: an instruction Rosetta does not have, a hardware breakpoint,
 or a fault through a non-canonical address.
 
+On NotProton, `rosetta-cpu` in `fixes/engine` (the **Engine fixes** row) does what
+`0017`, `0019` and `0020` do from outside `ntdll.so`, execution breakpoints
+included, so a runner with CodeWeavers' own `ntdll.so` needs none of the three.
+In NotProton's runner for CrossOver Preview 41303 the Intel side now keeps
+CodeWeavers' `ntdll.so`, `kernel32.dll`, `kernelbase.dll`, `user32.dll`,
+`win32u.so`, `dwrite.dll` and `directmanipulation.dll` and NotProton's `ntdll.dll`
+(`LEAVE` in `engine-modules.sh`); a runner the modules gave them before gets the
+kept files back on its next update. What they carried comes per game from the
+Engine fixes row (`0017` to `0021`, `0026` to `0029`, `0038`, `0041`), and `0039`
+and `0040` reach F1 25 alone as a runner variant (see "A GPUI program's fonts and
+window"). Left behind: 2XKO's `0032` to `0036`, which never made it start; `0033`'s
+`win32u.so` reaches Red Dead Redemption 2 alone as a runner variant, since without it the
+Rockstar Games Launcher never shows Social Club's window and gives up after 30 s (twice
+with CodeWeavers' `win32u.so`, then signed in with `0033`'s, 2026-11-26). Red Dead
+Online's `0037` comes from NotProton's **Red Dead Online fix** row, which Red Dead
+Redemption 2's fix switches on (see below). From 2026-11-26 the runner's FEX side leaves
+the same files too: its `0021`, `0026` and `0027` come from the Engine fixes row, which arms
+there (see "The engine fixes on the FEX side"), and the games the rest were for play on
+Rosetta. `0022` goes as well. Phantom Blade Zero plays on Rosetta, and returns to FEX only
+once FEX runs D3D12 games; `0022` would then come back for it alone, as a variant. A
+CrossOver app keeps every module. `engine-modules.sh <runner> --retire` takes out only what a build retired, putting
+nothing in: Forza Horizon 6's fix runs that on 41303, where it needs nothing of the
+improvement. Played on 2026-11-25 on NotProton's `ntdll` with CodeWeavers' `kernel32`
+and `kernelbase`: F1 25, EA SPORTS FC 27, Forza Horizon 6, Phantom Blade Zero,
+STAR WARS: Galactic Racer and Persona 4 Golden.
+Measured on 2026-11-25 with Phantom Blade Zero on CrossOver Preview 41303's
+runner: with NotProton's `ntdll.so` and `rosetta-cpu` without the breakpoints,
+Denuvo spun for minutes, twice; with CodeWeavers' `ntdll.so` plus `0017` alone it
+started; with NotProton's `ntdll.so` and `rosetta-cpu` with the breakpoints it
+reached Unreal in 12 seconds, after more than ten emulated breakpoints.
+
 `ntdll.so` is built from the same CrossOver sources as CodeWeavers', so their
-hacks stay: CW HACK 22144, the loader link Game Mode works through
-(`app/GameMode.swift`), among them. Like CodeWeavers', 26.3's is built with
+hacks stay: CW HACK 22144, the loader link, among them. Like CodeWeavers', 26.3's is built with
 libunwind (`UNWIND=yes` in `wine-11.0/build.conf`) and 41073's without, and
 neither uses `pipe2`, which the SDK declares from macOS 27 only. The FEX side
 keeps CrossOver's own: the patches are for Rosetta.
@@ -402,6 +441,36 @@ that branch's probe, an overlapped pipe read whose `Status` sits at a given offs
 of a 16-byte granule: CodeWeavers' own `ntdll.so` dies at offset 14; this one passes
 at offsets 0, 2, 13, 14 and 15.
 
+## The engine fixes on the FEX side
+
+`mgf-engine.dylib` has had an arm64 half from the start, but until 2026-11-26 nothing
+checked it. On the FEX side, NotProton's arm64 `ntdll.dll` loads the libraries named in
+`NOTPROTON_PLUGIN_LIBS` through `npload.so`, which it finds in the prefix's Steam folder.
+That side's wine drops `DYLD_INSERT_LIBRARIES`. `fixes/build-engine.sh` now runs the
+checks there too, on CodeWeavers' own arm64 `ntdll.so`, `kernel32.dll` and `kernelbase.dll`.
+
+Two things kept the fixes from arming there:
+
+- The arm64 `ntdll.so` (41303) puts thunks in its syscall table, as the x86_64 one does for
+  a few. `NtSetTimer`'s, at slot 0x62, is `and w4, w4, #0xff` then `b NtSetTimer`.
+  `NtMapViewOfSection`'s, at slot 0x28, moves its tenth argument within the stack and then
+  branches. `mgf_thunk_target` reads those now. `package-family` and `low-allocations`
+  look the entry up through `mgf_syscall_slot` and chain to what it held, the thunk
+  included.
+- Wine's dispatcher passes stack arguments in 8-byte slots. Apple's arm64 ABI packs them to
+  their own size, which is why that thunk exists. A hook in the entry takes those 32-bit
+  arguments as whole slots (`mgf_stack_u32`).
+
+How each fix does on the FEX side, 2026-11-26:
+
+- **Checked there:** timer-overflow, dualstack-ipv4 and enumerator-name. Each fails without
+  the library and passes with it.
+- **Arm there, no check of their own:** low-allocations and once-reentry.
+- **Not there yet:** package-family. On this side kernel32.dll is an ARM64X image, mapped
+  with `NtMapViewOfSectionEx`, and an x64 program reads its ARM64EC exports. Its check runs
+  and only reports.
+- **Rosetta's alone:** rosetta-cpu and direct-syscall.
+
 ## IPv4 options on a dual-stack socket
 
 Windows applies an `IPPROTO_IP` option set on an `AF_INET6` socket to the socket's
@@ -512,6 +581,18 @@ with `0028` alone in the runner, which is how the exceptions' half was found. Wh
 the two ended each session was not established, and whether the game meets either
 without a tool, through the server's own `SIGUSR1`, was not measured.
 
+Rayman Origins Enhanced Edition meets the exceptions' half with no tool at all
+(2026-12-03, CrossOver Preview 41303 through NotProton): its copy protection raises
+some 640 deliberate exceptions in its main thread at start, and that thread ended with
+`nested exception on signal stack` about 3 s after Ubisoft Connect started the game, in
+every start. With the fix armed for it (`direct-syscall` in `mgf-engine.dylib`, through
+`MGF_ENGINE_FIXES` at first) the line is gone and the game reached its menu in four of
+five starts; the fifth ended with a stack overflow in the same thread, before the first
+emulated execution breakpoint, and is not explained. `tests/direct-syscall-suspend/stepping.c`
+shows the same fault without the game: a thread single-stepping in a loop while another
+suspends it, or suspends it and reads its context, stays in `usr1_handler` for ever or
+hangs the process, and goes on with the fix.
+
 | Patch | Module | Change |
 |---|---|---|
 | `0028-ntdll-direct-syscall-under-suspend.patch` | `ntdll.so` (Intel side) | `sigsys_handler` only notes a `SIGSYS` whose context is on the signal stack, and `usr1_handler`, when it is done, enters the system call from the context it was given if one was noted. With none noted it enters it only if the two bytes before the thread are `0f 05`, `rax` could be a system call number, the thread has not been through the dispatcher (which leaves the return address in `rcx`, as the instruction does) and `r10` equals `rcx`, as after the `mov r10,rcx` a system call stub starts with: those two bytes can end any instruction, so a program that loads `r10` another way keeps the second outcome. A `SIGSYS` whose thread is not just after a `syscall` instruction, or has been through the dispatcher already, is ignored (never seen). Under Rosetta only. `WINE_DIRECT_SYSCALL_DEFERRAL=0` turns it off; through NotProton that is `NOTPROTON_ENV_WINE_DIRECT_SYSCALL_DEFERRAL=0` in the game's launch options |
@@ -617,7 +698,8 @@ second, which is what `0032` buys for 2XKO; every other program gets CrossOver's
 back.
 
 `build.sh` builds `kernelbase.dll`, `user32.dll` and `win32u.so` when the series' `build.conf`
-says `PROTECTION_MODULES=yes`. `win32u.so` is built as CodeWeavers build theirs, with FreeType
+says `PROTECTION_MODULES=yes`, and `kernel32.dll` with `kernelbase.dll` since `0041` (see
+"EA SPORTS FC 27: FindPackagesByPackageFamily"). `win32u.so` is built as CodeWeavers build theirs, with FreeType
 and MoltenVK, in a build directory of its own (`build-<id>-<arch>-win32u`) configured with them;
 the libraries for its link tests come from a CrossOver of the build (`CROSSOVER_LIB`, a
 NotProton runner's by default). `engine-modules.sh` puts all three in the Rosetta improvement
@@ -630,6 +712,196 @@ signed in through the Riot Client. Two minutes in training mode: 52.2 frames a s
 gap over 100 ms in 35 of 121 seconds, coming in runs of several seconds, the longest 432 ms,
 and one second at 1 frame. The processor ran at full speed with no thermal warning. Not yet
 explained; the protection decrypting code on first use is the suspect.
+
+## Red Dead Online: TCP connections without TCP options, on request
+
+`0037` (wine-11.21, both sides' `ntdll.so`) connects a process's TCP sockets with macOS's
+`TCP_NOOPT` when it is asked for: the SYN carries no MSS, window scale, SACK or timestamp
+option, and the connection uses none.
+
+- **Asked for with** NotProton's own switch, the file `notproton-tcp-noopt` beside the prefix
+  (`compatdata/<app id>/notproton-tcp-noopt`), which earlier versions of Red Dead Redemption
+  2's fix (`fixes/install-rdo-tcp.sh`) wrote, or with `WINE_TCP_NOOPT=1` in the process's environment.
+  NotProton does not always hand a launch option's `WINE_*` variable to the game (a launch
+  through `open` keeps only `NOTPROTON_ENV_*`), so in its launch options that is
+  `NOTPROTON_ENV_WINE_TCP_NOOPT=1 %command%`.
+  `WINE_TCP_NOOPT=0` turns it off even where the file is. Read once per process.
+- **Why:** Red Dead Online's connection to its servers needs it on a Mac. NotProton's creator
+  (https://github.com/NotProtonNot/NotProton) found it and handed us a patch that sets it in
+  wineserver, where the `connect()` is made. Socket options belong to the socket, not to one
+  descriptor of it, so `0037` sets the same option on the same socket from ntdll, through the
+  process's own descriptor, just before ntdll hands `IOCTL_AFD_WINE_CONNECT` to wineserver
+  (`connect` and `ConnectEx` both go that way). It then ships in the `ntdll.so` MacGameFix
+  already carries instead of a `wineserver` of its own, and it is decided per process rather
+  than for the whole prefix.
+- **What it costs:** with no window scaling a connection keeps at most 64 KB in flight, and
+  with no MSS option the server sends segments of 536 bytes. Fine for a game's control
+  connection; slow for a large download over the same process. So it is never on by default.
+
+Measured on 2026-11-20 with `engine/tests/tcp-noopt/run.sh` in a copy of NotProton's 41303
+runner, both sides (a Winsock `connect()` to a listener on 127.0.0.1, which reads macOS's
+`TCP_CONNECTION_INFO` and `TCP_MAXSEG` of the connection it accepts):
+
+| ntdll.so | Asked for | TCP options of the connection | MSS the listener sees |
+|---|---|---|---|
+| main (`2a707b5a`) | `WINE_TCP_NOOPT=1`, or the file | timestamps, SACK, window scale | 4024 |
+| with `0037` | nothing | timestamps, SACK, window scale | 4024 |
+| with `0037` | `WINE_TCP_NOOPT=1` | none | 536 |
+| with `0037` | the file | none | 536 |
+| with `0037` | the file and `WINE_TCP_NOOPT=0` | timestamps, SACK, window scale | 4024 |
+
+The FEX side gives the same rows.
+
+In NotProton's 41303 runner on Rosetta the Intel side keeps NotProton's own `ntdll.so`,
+without `0037`. There Red Dead Redemption 2's fix switches on NotProton's **Red Dead Online
+fix** row instead (`NOTPROTON_TCP_NOOPT=1` in the game's launch options), whose library,
+NotProton's creator's `tcp-noopt.dylib` that MacGameFix carries
+(`app/notproton-plugins/plugins/tcp-noopt.c`), sets the same option on the game's sockets
+from outside `ntdll`, leaving loopback connections alone. Checked on 2026-11-26 with
+`run.sh <runner> --plugin <tcp-noopt.dylib>` on that runner, with NotProton's `ntdll.so`
+(`13b6d0b2`), to this Mac's own network address: timestamps, SACK and window scale and an
+MSS of 4024 without the library; none and 536 with it. Red Dead Online was played with the
+row on 2026-11-26 and reached its online world.
+
+## Allocations with no address stay low
+
+`0038` (wine-11.21, the Intel side's `ntdll.so`) keeps an allocation that names no
+address below the area Wine reserves near the top of the address space.
+
+- **What changed in Wine:** Wine 11.21 reserves `0x10000`-`0x200000000` and
+  `0x7ff000000000`-`0x7ff600000000` in a 64-bit process and searches its reserved areas
+  bottom-up (`map_view`, `map_reserved_area` in `dlls/ntdll/unix/virtual.c`). A program
+  that fills the low area, 8 GB less its own image, then gets addresses from
+  `0x7ff000000000` up. Wine 11.0 (CrossOver 26.3) reserved about 1.6 GB low and asked
+  macOS after that, which gives low addresses, as Windows does for such an allocation.
+- **Who it broke:** F1 25, a 6.5 GB image (`0x140000000`-`0x158…`). On CrossOver Preview
+  41303 and on NotProton's runner for it, 2026-11-23, started by Swofty Launcher: 11
+  sessions of 11 ended 42 to 62 s after the game started; with the mod loader attached,
+  at `F1_25.exe+0x416a797`, reading through `r15 = 0x000080000c656760`, a pointer to a
+  low object with bit 47 set. The loader's log had the game's objects at `0x7ff0…`,
+  `0x7ff1…` and `0x7ff2…`; on CrossOver 26.3, where the game ran, at `0x28e…`, `0x3dd…`
+  and `0x4…`.
+- **With `0038`:** an allocation with no address, no upper limit and no `MEM_TOP_DOWN`
+  takes the reserved areas below the high one, then what the host gives, and the high
+  area only when the host has nothing. The game's objects are at `0x4…`, `0x5…` and
+  `0x6…`, and it plays, modded and not, from CrossOver Preview and from NotProton.
+- **`WINE_LOW_ALLOCATIONS_FIRST=0`** gives the old order back. Read once per process.
+
+Not done: the run with the switch at `0` on the same build, a game that never fills the
+low area, and the FEX side, whose `ntdll.so` does not carry it (`NTDLL_ARM64`).
+
+## A GPUI program's fonts and window
+
+`0039` and `0040` (wine-11.21, `dwrite.dll` and `directmanipulation.dll`, both sides) let
+a program built on GPUI open its window. Swofty Launcher is one, as the Zed editor is.
+
+- **`0039`, DirectWrite:** `IDWriteFontSet::GetMatchingFonts(family, weight, stretch,
+  style)` was a stub that returned `E_NOTIMPL`. GPUI looks its fonts up there, found
+  none and stopped: "failed to resolve font '.SystemUIFont' or any of the fallbacks:
+  .ZedMono, .ZedSans, Helvetica, Segoe UI, …, Arial". It now returns the set's fonts of
+  that family, the closest to the weight, stretch and style asked for first, in the
+  order a family's own `GetMatchingFonts` gives. The family is matched on the Win32
+  family name, the one family name a set's entry can be asked for in that file, so a
+  family whose faces carry Win32 names of their own gives only the faces under the name
+  asked for.
+- **`0040`, Direct Manipulation:** with fonts, GPUI stopped at "failed to open window:
+  initializing Direct Manipulation: Not implemented (0x80004001)". Nothing in Wine hands
+  a touch or a precision touchpad's pointer to Direct Manipulation, so no manipulation
+  ever starts; the calls that set a viewport up now succeed all the same. A viewport
+  keeps its rectangle, its status and one event handler, which is never called; the
+  manager's `Activate` and `Deactivate`, the update manager's `Update` and the viewport's
+  `SetContact` and `Stop` do nothing. Touchpad pinch and inertia do not happen; the wheel
+  does.
+- **Still the program's to ask for:** `GPUI_DISABLE_DIRECT_COMPOSITION=1`. Wine's
+  DirectComposition gives a window nothing to draw to, and GPUI has that switch for it.
+- **Where they go:** a CrossOver app gets both. NotProton's 41303 runner keeps
+  CodeWeavers' on its Intel side; F1 25's fix copies ours from the modules catalog
+  into `swofty/window` and writes a NotProton runner variant for them
+  (`notproton/variants/mgf-f125-swofty.conf`), which the play script asks for with
+  `NOTPROTON_RUNNER_VARIANT`. Only starts through Swofty run on that runner copy.
+
+Played on 2026-11-23 on NotProton's 41303 runner (Rosetta) with Swofty Launcher's
+official 1.10.35 release and no third-party DLL: with CodeWeavers' two modules its log
+ends at the font error; with `0039`, at Direct Manipulation; with both, at "window
+drawn" and "window opened", and its Play started F1 25. Not done: the FEX side, and a
+program that uses neither.
+
+## EA SPORTS FC 27: FindPackagesByPackageFamily
+
+`0041` (wine-11.21, `kernelbase.dll` and `kernel32.dll`, both sides) adds
+`FindPackagesByPackageFamily`, which Wine 11.21 does not have.
+
+- **What it is:** the Windows function that lists the installed packages of a package
+  family: it takes the family's name and a filter, and fills a count, the packages' full
+  names and their properties. Wine has `GetPackagesByPackageFamily`, which says no package
+  is installed; `kernelbase.spec` had this one as a commented stub, and `kernel32.spec`
+  did not name it.
+- **Who it stopped:** EA SPORTS FC 27 (Steam, 1.0.142.20665) on NotProton's runner for
+  CrossOver Preview 41303, 2026-11-23. Its activation log,
+  `ProgramData\Origin\Logs\FC27_16425884_OnlineActivation_Log.html`, says "License
+  signature is good." and then "Missing DLL: KERNEL32.dll Function:
+  FindPackagesByPackageFamily", four starts of four, and the game ends at the dialog
+  "There is a problem with your game's setup. Please reinstall your game."
+- **With `0041`:** `kernelbase.dll` has the function and `kernel32.dll` exports it as a
+  forward to `kernelbase.dll`'s. It reports no packages: count 0, buffer length 0,
+  `ERROR_SUCCESS`, as `GetPackagesByPackageFamily` does; `ERROR_INVALID_PARAMETER` when
+  the count or the buffer length is a null pointer.
+- **`kernel32.dll` is a module since then**, as the game asks `KERNEL32.dll` for the
+  function. `build.sh` builds it wherever it builds `kernelbase.dll`
+  (`PROTECTION_MODULES=yes`), and `engine-modules.sh` installs and restores it with
+  Rosetta's improvement, beside `kernelbase.dll`. An install made before the modules had
+  it reads as outdated; installing again keeps CrossOver's own `kernel32.dll` in the
+  backup folder and puts ours in its place.
+
+Played on 2026-11-23 on NotProton's 41303 runner (Rosetta) with ad hoc builds of the two
+modules from this tree, put in by hand: the game started. Not done: these signed files
+themselves, the FEX side, and a program that gets packages back from the function on
+Windows.
+
+## Forza Horizon 5: the Xbox sign-in window
+
+`0043` (wine-11.21, `win32u.so`, both sides) keeps a shared-memory window surface from
+being flushed while the USER lock is held.
+
+- **What it is:** a window whose parent is in another process gets CodeWeavers'
+  shared-memory surface (CX HACK 23950, `dlls/win32u/dce.c`). Its flush is a message to the
+  parent's process, `WM_WINE_FLUSHSHMSURFACE`, sent with `send_message_timeout`. No message
+  is sent with the USER lock held: `send_inter_thread_message` calls
+  `user_check_not_lock`, which asserts.
+- **Where it went wrong:** `apply_window_pos` calls `update_surface_region` while it holds
+  the window pointer, which is the USER lock, and `update_surface_region` holds it too when
+  it calls `window_surface_set_shape`. That ends in `window_surface_flush`, and so in the
+  surface's flush: a driver call for every other surface, a message for this one. With
+  something to flush at that moment, the process aborts: `err:system:user_check_not_lock
+  BUG: holding USER lock`, `Assertion failed: (0), function user_check_not_lock, file
+  sysparams.c, line 351`.
+- **Who it stopped:** Forza Horizon 5 (Steam) on NotProton's runner for CrossOver Preview
+  41303. The game's WebView2 browser process (`msedgewebview2.exe`, thread `CrBrowserMain`)
+  aborted so while the Xbox sign-in page was up, and the game faulted two seconds later, as
+  it does when its WebView2 window goes away (a read of 0 at `exe+0x53441F9`). Seen on
+  2026-11-18, twice, while the page was typed in, and on 2026-11-26 with the stack: its
+  return addresses, read in CodeWeavers' `win32u.so`, are `apply_window_pos`,
+  `window_surface_set_shape`, `window_surface_flush`'s call through `funcs->flush`, and
+  `send_message_timeout( 0x80000011, SMTO_ABORTIFHUNG | SMTO_BLOCK, 500 )`. A player who is
+  signed in already does not meet it: the browser's window is then never drawn.
+- **With `0043`:** with the lock held the flush does nothing and says so, so the surface's
+  bounds stay as they are, and the message loop's own flush (`flush_window_surfaces`),
+  which holds no lock, sends them, as it sends every other draw. The lock's check is
+  unchanged.
+- **Where it reaches a game:** a CrossOver app gets `win32u.so` with Rosetta's
+  improvement. NotProton's 41303 runner keeps CodeWeavers' `win32u.so` (`LEAVE` in
+  `engine-modules.sh`), so there the fix comes to the game alone, in memory: Forza
+  Horizon 5's fix writes a NotProton row of the game's own (`fixes/np-plugin-fh5.conf`),
+  a `patch =` on `win32u.so`. `window_surface_set_shape` ends in a jump to
+  `window_surface_flush`, and the row turns that jump into a return (one byte, found once
+  in CodeWeavers' file), which leaves the shape to the message loop's flush as well. It
+  needs NotProton's plugin host and a NotProton that reads `patch`. Without the plugin host
+  (no NotProton release has it yet) nothing carries the fix on that runner, and MacGameFix
+  does not put a `win32u.so` of its own in NotProton's runner, which would drop NotProton's:
+  the fix reads half there and says why.
+
+The same code is in Wine 11.0 and 11.17 as CrossOver ships them; `win32u.so` is built for
+41303 alone.
 
 ## Measured
 
@@ -876,12 +1148,71 @@ printed the same on the runner itself.
 
 No game is played on 26.3 with them yet, the haptics on a cable included.
 
+#### The rest of the engine (2026-11-26)
+
+From 2026-11-26 the CrossOver 26.3 app gets the whole engine as Wine modules, every one built
+from 26.3's own sources, as the latest Preview's app gets 41303's (that app is maintained the
+same way again since 2026-11-28); NotProton's runners get a game's fixes in memory, from
+NotProton's rows, and keep CodeWeavers' files (see "Which CrossOver builds are maintained"). So `wine-11.0` now carries every `wine-11.21` patch whose defect is in Wine 11.0,
+with the same numbers and names, and `build.conf` says `PROTECTION_MODULES=yes` and
+`WINDOW_MODULES=yes`: the modules go from fourteen files to twenty, `win32u.so`,
+`kernelbase.dll`, `kernel32.dll`, `user32.dll`, `dwrite.dll` and `directmanipulation.dll` with
+`ntdll.so`. There is no `ntdll.dll`: no patch in the series changes ntdll's PE half.
+
+Each patch was tried on 11.0 with `0001`-`0020` applied, then the series as a whole on the
+pristine sources, every patch with no offset or fuzz:
+
+| Patch | On Wine 11.0 |
+|---|---|
+| `0021` timer | Ported; the patch is 11.21's, its comment rewritten. 11.0's threadpool waits on a condition variable and never arms the timer that spins (see "The threadpool's timer thread"), but wineserver's `timeout_to_abstime` (`server/file.h`) overflows the same way for a program that sets one |
+| `0026`, `0027` dual-stack options | Ported as they are: `socket.c` is the same there |
+| `0028`, `0029` direct system calls under a suspend | Written again: 11.0's handlers take no `thread_data` (`init_handler` returns the context, `get_syscall_frame()`, `amd64_thread_data()` and `is_inside_syscall( sp )` take none), and its `amd64_thread_data` ends at `mxcsr` (`0x33c`), so the two new fields go at `0x340` and `0x342`. 11.0's `sigsys_handler` sends whatever context it gets into the dispatcher, as 11.21's did, and its `segv_handler`, `trap_handler` and `fpe_handler` take a signal on top of `SIGUSR1`'s frame for the exception's place: the defect is the same |
+| `0032`-`0037` | Ported as they are |
+| `0039`-`0041` | Ported as they are; 11.0's `kernelbase.spec` has the same commented `FindPackagesByPackageFamily` stub |
+| `0043` USER lock | The `dce.c` and `sysparams.c` hunks as they are; the declaration goes beside `user_check_not_lock` in `win32u_private.h`, where 11.0 has it. `apply_window_pos`, `update_surface_region` and `window_surface_set_shape` take the same path there |
+| `0022` FEX async status | Left out: 26.3 has no FEX side, and the patch is for aarch64 alone |
+| `0023`-`0025`, `0031` FH6's exception dispatcher | Left out: 13 of `0023`'s 15 hunks in `signal_x86_64.c` fail (11.0's file differs from 11.21's in about 1,100 lines), Forza Horizon 6's fix installs only its sign-in part in a CrossOver bottle, and on 41303 the chain comes from the game's own D3D12 proxy now, not from `ntdll.dll`. `0031` only moves `0023`'s stores out of the image |
+| `0030` Bluetooth pad as USB | Not needed (above) |
+| `0038` low allocations | Left out: Wine 11.0 reserves `0x10000`-`0x68000000` and asks macOS after that (`virtual.c`), which gives low addresses, and F1 25 ran on 26.3 |
+
+`win32u.so` is built as CodeWeavers build 26.3's: with FreeType and MoltenVK, opening FreeType as
+`libfreetype.dylib` (`FREETYPE_SONAME` in `build.conf`; their file's strings name it so, a link to
+`lib64/libfreetype.6.dylib`). 26.3 keeps its libraries in `CrossOver/lib64`, which `build.sh` now
+takes for `CROSSOVER_LIB`, and its source archive was extracted without FreeType's headers here,
+so they came from `crossover-sources-26.3.0.tar.gz` (FreeType 2.13.3) through `FREETYPE_INCLUDE`.
+The fourteen controls' files are the ones that were there, since nothing they are built from
+changed; `ntdll.so` and the six new ones are new. Each exports what CodeWeavers' does, plus
+`FindPackagesByPackageFamily` in `kernelbase.dll` and `kernel32.dll` (`0041`) and
+`GetPointerDevice` in `user32.dll` (`0035`); `ntdll.so` and `win32u.so` link the same libraries,
+with the same rpaths and minimum macOS, as CodeWeavers'.
+
+Run on 2026-11-26 in two copies of the CrossOver folder of NotProton's 26.3 runner, one with
+CodeWeavers' `ntdll.so` and files, one with these seven files:
+
+| Probe | CodeWeavers' | These |
+|---|---|---|
+| `tests/direct-syscall-suspend/run.sh`, msync on and off | fails within 10 s: the three raising threads ended by Wine (`nested exception on signal stack`), direct calls that never wake | 20 s each way: 102,284 and 107,128 looks, 144,164 and 127,759 pairs of direct calls, every exception seen once, nothing lost |
+| `tests/dualstack-udp/run.sh` | 12 of 26 checks fail | 1 fails: `SIO_UDP_NETRESET`, which Wine 11.0's `ws2_32` does not have (11.21's does) and no patch here adds |
+| `tests/tcp-noopt/run.sh` | - | all four rows as on 41303: options and 4024 without, none and 536 with |
+| `FindPackagesByPackageFamily`, `GetPointerDevice`, `GetMappedFileNameW` (a probe not kept in the repository) | none in `kernel32.dll` and `user32.dll`; `\??\C:\windows\...` | count 0 and `ERROR_SUCCESS`; `ERROR_INVALID_PARAMETER`; `\Device\HarddiskVolume1\windows\...` |
+
+**What Wine 11.0 does not have stays so.** Where a game's fix needs something Wine 11.0 does not
+implement, nothing is written for it here: that game is offered CrossOver Preview with NotProton
+instead, where it was played. So far that is Forza Horizon 6: its exception chain (`0023`-`0025`)
+and its online game socket, whose `SIO_UDP_NETRESET` 11.0's `ws2_32` refuses, are for NotProton's
+41303 runner (its fix already installs only the Xbox sign-in part in a CrossOver bottle), and a
+game on the FEX side (`0022`) is NotProton's FEX runner's too.
+
+The prefixes those probes made started on the new `win32u.so`, `user32.dll`, `kernelbase.dll`
+and `kernel32.dll`. Nothing else was run: no game is played on 26.3 with these, and `0021`,
+`0032`/`0036`, `0033`, `0039`, `0040` and `0043` were not probed on 11.0.
+
 | CrossOver | Sources | Wine | Intel (x86_64) | FEX (arm64) |
 |---|---|---|---|---|
 | Preview 27.0.0.41069 (20261006) | `crossover-sources-20261006.tar.gz` | 11.17 | played; see "Measured" | built, not played |
 | Preview 27.0.0.41073 (20261015) | `crossover-sources-20261015.tar.gz` | 11.17 | played; see "Measured" | built, not played |
 | Preview 27.0.0.41303 (20261111) | `crossover-sources-20261111.tar.gz` | 11.21 | built from `wine-11.21`; `0021` checked with the probe, not played | built; `0021` and `0022` checked with the probes, not played |
-| 26.3.0.39832 | `crossover-sources-26.3.0.tar.gz` | 11.0 | `0001`-`0016` (the controllers; `0004`-`0016` built on 2026-11-18) and the `ntdll.so` it had, built, not played; see "Wine 11.0 (26.3)" | no FEX side |
+| 26.3.0.39832 | `crossover-sources-26.3.0.tar.gz` | 11.0 | `0001`-`0016` (the controllers; `0004`-`0016` built on 2026-11-18) and, from 2026-11-26, the rest of the engine (`0017`-`0043` but `0022`-`0025`, `0030`, `0031` and `0038`), built, checked with the probes, not played; see "Wine 11.0 (26.3)" | no FEX side |
 
 `modules/<id>/` holds the files laid out as in `lib/wine` (`x86_64-windows`,
 `x86_64-unix`, `aarch64-windows`, `aarch64-unix`), plus `built-for.json` with the
@@ -967,6 +1298,29 @@ do it.
 Two are: the stable CrossOver (26.3 now) and the latest Preview (20261111, build
 27.0.0.41303, now). New patches are built for those two, and what is played is played on them.
 
+How they get them differs by where a game runs. For both CrossOver apps, the stable one and
+the latest Preview, the whole engine is built as Wine modules, copied over CodeWeavers' files
+in place with CodeWeavers' own kept in the backup folder: 26.3 built from that release's own
+sources (`wine-11.0`), 41303 from `wine-11.21`. From MacGameFix 2.0.0 the app puts only the
+controllers' modules there (see "Rosetta's CPU, for copy protection"). NotProton's runners get a game's fix in memory, from
+NotProton's rows (`fixes/engine/mgf-engine.c` and the game's own rows), and keep CodeWeavers'
+`ntdll.so`, `win32u.so`, `kernel32.dll`, `kernelbase.dll`, `user32.dll`, `dwrite.dll` and
+`directmanipulation.dll` (`LEAVE` in `engine-modules.sh`, for 41303 and 26.3). The controls'
+modules go into no runner either: on 41303, both sides, a game gets them from NotProton's
+DualSense controllers row, and from 2026-12-07 the 26.3 runner leaves them too, since the
+controls are not made for NotProton's CrossOver 26 tool (`fixes/controls-checked.json` leaves 26
+out); a game on that tool has CodeWeavers' controls. Modules an earlier install put into the
+26.3 runner go back to CodeWeavers' with the next install, as on 41303. The Engine fixes row is
+for 41303's Rosetta tool alone so far, so NotProton's 26.3 runner has none of the Rosetta fixes
+until a row of it supports that runner.
+
+`"appsKept"` in `support.json` can name a build whose CrossOver app is only kept while its
+NotProton runner is maintained: the app still installs and removes that app's modules as they
+were last built and says "No longer maintained" under it. `app/bundle-engine.py` writes it as
+each build's `"appSupport"`, and `tools/export-engine-docs.py` as `appSupport` and
+`appKeptSince` in `docs/engine/engine.json`. It names none: the 41303 app was only kept from
+2026-11-26 and is maintained again since 2026-11-28, like the stable one's.
+
 The modules of an older Preview are **kept, without support**: they stay in the catalog as
 they were last built, and the app still installs and removes them, so a CrossOver that is
 not updated goes on as it was. Nothing new is built or checked for them, a fix that needs a
@@ -1016,7 +1370,7 @@ carries with the modules (flat, as `engine-<build>-<dir>-<file>`, with
 modules for a new CrossOver build come without a new app and without touching
 the fixes. The same tab decides, on its own, whether they are installed
 automatically, asked about first, or not looked for; on automatic the agent keeps
-them in the CrossOver installs that are on (the top-level README says how).
+them in the CrossOver installs that are on ([docs/app.md](../docs/app.md) says how).
 
 `engine-modules.sh`:
 
@@ -1047,7 +1401,9 @@ What else each kind of CrossOver needs:
   `lib/wine`: on a fake app (2026-10-22) `codesign --force --deep --sign -` left
   their sha256 and their Developer ID as they were, so the status check still
   finds them. A CrossOver update puts its own files back.
-- **NotProton:** "Update" or "Reinstall" may put the runner's own files back.
+- **NotProton:** "Update" or "Reinstall" may put the runner's own files back. On 41303's and
+  26.3's runners only the controls' modules go in; an `ntdll.so` or another module of Rosetta's
+  improvement that earlier modules put there goes back to CodeWeavers' with the next install.
   NotProton builds that carry PR #203 replace `mmdevapi.dll` with its wrapper.
 
 `tools/runner-swap.sh` is the developer tool the first tests used. It keeps its

@@ -5,6 +5,7 @@
 #     install-nioh3-bridge.sh <game folder>            install
 #     install-nioh3-bridge.sh <game folder> --status   report
 #     install-nioh3-bridge.sh <game folder> --restore  undo
+#     install-nioh3-bridge.sh <...> --install --plugin   install, loaded by NotProton (game-fix-row.sh)
 #
 # Separate from install-nioh-bridge.sh despite the family name, because almost
 # nothing is shared. Nioh and Nioh 2 are DXMT titles fixed by the Persona 5
@@ -34,10 +35,11 @@
 # MGVF-SCOPE: folder
 # MGVF-GAME: Nioh 3 | Nioh3.exe | 
 # MGVF-WHY: Cutscene runs with sound, picture black. Same bridge as DYNASTY WARRIORS on a different carrier; its VP9 is decoded by the fix's own reader, since Preview's decoder draws magenta blocks into it.
+# MGVF-WAYS: folder plugin
 
 set -euo pipefail
 
-usage() { sed -n '3,20p' "$0" >&2; exit 1; }
+usage() { sed -n '3,21p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 
 GAME="$1"
@@ -62,6 +64,7 @@ READER_LICENCES="$HERE/mgvf-asf-reader-LICENCES.md"
 LIVE_READER="$GAME/mgvf-asf-reader.dll"
 LIVE_LICENCES="$GAME/mgvf-asf-reader-LICENCES.md"
 FIRST="$GAME/mgvf-own-decoder-first.txt"
+FIRST_TEXT="Ask the fix's own reader before the engine's decoder (MacGameVideoFix)."
 EXPORTS="$HERE/pe.pl"
 MARKER='dwo-video-bridge.log'
 
@@ -72,6 +75,20 @@ is_ours() { [ -f "$1" ] && LC_ALL=C grep -qa "$MARKER" "$1"; }
   echo "       Pick the folder Nioh 3 is installed in." >&2
   exit 1
 }
+
+# TWO WAYS IN. Beside the game, as this script has always put it: everywhere, and the only way on
+# CrossOver. Or loaded by NotProton's "Game fix" row, with none of the fix's code in the game's
+# folder (--plugin or MGVF_FIX_WAY=plugin; --folder names the other), so that a file verification
+# or a game update in Steam leaves the fix alone. game-fix-row.sh does that part, and says where
+# it can be done; an install that names no way keeps the one in place. The files it uses are
+# named here: the app carries what its installers name.
+GFR_PARTS=("$HERE/notproton-plugins.sh" "$HERE/np-plugin-shared.conf" "$HERE/np-plugin-game-fix.conf"
+           "$HERE/mgf-game-fixes.dll" "$HERE/steam-launch-options.pl")
+# The marker goes with the fix in NotProton's plugins too: the bridge looks for it beside itself.
+GFR_NOTES=("$(basename "$FIRST")|$FIRST_TEXT")
+. "$HERE/game-fix-row.sh"
+gfr_setup "$GAME" "Nioh3.exe" "$PROXY" "$READER"
+gfr_main "$0" "$MODE" "${3:-}" "$GAME"
 
 case "$MODE" in
 --status)
@@ -110,7 +127,7 @@ if is_ours "$LIVE" && [ -f "$REAL" ]; then
       rm -f "$LIVE.new"; echo "error: could not replace the older bridge" >&2; exit 1; }
   fi
   cp "$READER" "$LIVE_READER" && cp "$READER_LICENCES" "$LIVE_LICENCES" \
-    && printf 'Ask the fix'"'"'s own reader before the engine'"'"'s decoder (MacGameVideoFix).\n' > "$FIRST" || {
+    && printf '%s\n' "$FIRST_TEXT" > "$FIRST" || {
     echo "error: could not copy the reader beside the game" >&2; exit 1; }
   echo "installed — the bridge and its reader are up to date"
   exit 0
@@ -165,7 +182,7 @@ mv -f "$LIVE" "$REAL" || {
   exit 1
 }
 cp "$PROXY" "$LIVE" && cp "$READER" "$LIVE_READER" && cp "$READER_LICENCES" "$LIVE_LICENCES" \
-  && printf 'Ask the fix'"'"'s own reader before the engine'"'"'s decoder (MacGameVideoFix).\n' > "$FIRST" || {
+  && printf '%s\n' "$FIRST_TEXT" > "$FIRST" || {
   echo "error: could not install the bridge; putting the original back" >&2
   rm -f "$LIVE" "$LIVE_READER" "$LIVE_LICENCES" "$FIRST"
   mv -f "$REAL" "$LIVE" || echo "       and that failed too -- it is at $REAL" >&2
@@ -174,3 +191,6 @@ cp "$PROXY" "$LIVE" && cp "$READER" "$LIVE_READER" && cp "$READER_LICENCES" "$LI
 echo
 echo "installed"
 echo "  the video bridge is in place, and its VP9 is decoded by the fix's own reader"
+# Its videos are WebM. A stock 26.3 opens none, and the game gives up before the
+# bridge or the reader is reached: black panels, no crash (measured 2026-12-01).
+echo "  its videos are WebM: they need a CrossOver that opens it, Preview 27 as it ships, or 26.3 with the codec staged"

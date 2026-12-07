@@ -25,8 +25,8 @@ engine of ours are the ones where that was not enough.
 | [NINJA GAIDEN 3: Razor's Edge](Ninja-Gaiden-3-Razors-Edge.md) | Koei Tecmo, in-house | Will not start: "Insufficient VRAM" | d9vk, and winevideo's DirectShow filters | **DXVK** | 9 | not measured | Stock | 26.3, our winegstreamer | Starts, 60 fps, in-game cutscenes; the boot movie freezes, one click skips it |
 | [Nioh](Nioh.md) | Koei Tecmo, in-house | Cutscene refuses to play, then crashes | Its own WMV3 reader for DirectShow, and the same D3D9 to D3D11 bridge | **DXMT** | 11 | 4.0b2 | Stock&dagger; | 26.3, our winegstreamer | Fixed |
 | [Nioh 2](Nioh-2.md) | Koei Tecmo, in-house | Cutscene refuses to play, then crashes | The same bridge as Nioh; its own WMV3 reader on Media Foundation | **DXMT** | 11 | 4.0b2 | Stock&dagger; | 26.3, our winegstreamer | Fixed |
-| [Nioh 3](Nioh-3.md) | Koei Tecmo, in-house | Failed to play movie | The DYNASTY WARRIORS bridge, with ordinal hooking added for this title | D3DMetal | 12 | 4.0b2 | Stock&dagger; | 26.3, our winegstreamer | Fixed |
-| [Wo Long: Fallen Dynasty](Wo-Long-Fallen-Dynasty.md) | Koei Tecmo, in-house | Cutscene runs with sound, picture black | The DYNASTY WARRIORS bridge, with ordinal hooking | D3DMetal | 12 | 4.0b2 | Stock&dagger; | 26.3, our winegstreamer | Bridge installs; picture measured only on a patched engine |
+| [Nioh 3](Nioh-3.md) | Koei Tecmo, in-house | Failed to play movie | The DYNASTY WARRIORS bridge, with ordinal hooking added for this title | D3DMetal | 12 | 4.0b2 | Stock&dagger; | Preview 27 through NotProton; 26.3 with our winegstreamer | Fixed; its WebM needs Preview 27 (2026-12-01) |
+| [Wo Long: Fallen Dynasty](Wo-Long-Fallen-Dynasty.md) | Koei Tecmo, in-house | Cutscene runs with sound, picture black | The DYNASTY WARRIORS bridge, with ordinal hooking | D3DMetal | 12 | 4.0b2 | Stock&dagger; | Preview 27 through NotProton; 26.3 with our winegstreamer | Fixed; its WebM needs Preview 27 (2026-12-01) |
 | [NieR Replicant ver.1.22474487139](NieR-Replicant.md) | Toylogic, in-house | Crashes when the first video starts | Software decode, and the frame written into the game's target | D3DMetal | 11 | 4.0b2 | Stock | 26.3, our winegstreamer | Fixed |
 | [KINGDOM HEARTS Dream Drop Distance](Kingdom-Hearts.md) | Square Enix, in-house | Cutscene runs with sound, picture solid green; a crash dialog on leaving | Software decode with the planes written into the game's own textures, and the shutdown fault swallowed | D3DMetal | 11 + 12 | not measured | Stock&dagger; | 26.3, our winegstreamer | Picture restored; the exit dialog was measured on 1.5+2.5 |
 | [KINGDOM HEARTS 0.2 Birth by Sleep](Kingdom-Hearts.md) | Unreal Engine 4 | Would not start from a launcher; ran fine launched by hand | **None from us.** The launcher had to declare microphone use -- see the page | D3DMetal | 11 | not measured | None | 26.3, our winegstreamer | Works with nothing of ours -- fixed in the launcher |
@@ -43,6 +43,7 @@ engine of ours are the ones where that was not enough.
 | [Marvel's Spider-Man 2](Spider-Man-2.md) | Insomniac, in-house | Characters stay in a T-pose; the symbiote breaks; brief black blocks in the sandstorm | macprotips' raw views for the 2 GB mesh pool, and a barrier after the fog copy | D3DMetal | 12 | 4.0b2 | Stock | Preview 27, through NotProton | Fixed -- T-pose and symbiote; the black blocks were not seen again in a session with the barrier |
 | [God of War](God-of-War.md) | Santa Monica, in-house | White specks on characters in dim light | The EQUAL depth test after the prepass created as GREATER_EQUAL | **DXMT** | 11 | not measured | Stock | Preview 27, through NotProton | Fixed under Rosetta and under FEX; D3DMetal not measured |
 | [Mortal Kombat 11](Mortal-Kombat-11.md) | NetherRealm, in-house | Dark smeared patches on bare faces once they animate; movies grey with purple and green bands, and choppy | Three-float buffer views made one-float views, and the face morph rewritten to read them; NV12 offered to the movie decoder and its frames put back in display order | D3DMetal, DXMT | 12, 11 | 4.0b3 | Stock | Preview 27, through NotProton | Fixed -- faces clean on DirectX 12 and 11; movies in colour and smooth on DirectX 12, DirectX 11 not yet played |
+| [Rayman Legends Retold](Rayman-Legends-Retold.md) | Ubisoft, not identified | Glows and sparks burst into large bright shapes that flicker | Three-float particle buffers copied into four-float ones as the game makes its views | D3DMetal | 12 | 4.0b3 | Stock | Preview 27, through NotProton | Fixed -- world map and levels, with ray tracing on |
 
 **One engine, and update its toolkit.** The supported engine is stable
 CrossOver 26.3.0.39832 and nothing else: the winegstreamer pair this project
@@ -234,12 +235,14 @@ user on 2026-10-13 and 14.
 | Life is Strange: Double Exposure | Played without problems, over five minutes | No |
 | Life is Strange: Reunion | Played without problems | No |
 | Mortal Shell 2 | Played without its fix, cutscenes included (2026-10-14) | No |
+| KINGDOM HEARTS HD 1.5+2.5 ReMIX | Cutscenes play with picture and sound, on CrossOver Preview 20261111 (a user, 2026-11-26) | No |
 | Marvel's Spider-Man 2 | Its faults return | Yes |
 | The Witcher 3: Wild Hunt | Its faults return | Yes |
 | Tormented Souls 2 | Its fault returns | Yes |
 | TMNT: Splintered Fate | Its fault returns | Yes |
 | Wo Long: Fallen Dynasty | Its fault returns | Yes |
 | Mortal Kombat 11 | Its fault shows; it has never been run on 4.0b2 (2026-10-16) | Yes |
+| Rayman Legends Retold | Its fault shows on 4.0b3; no other toolkit was run (2026-12-03) | Yes |
 | God of War | Runs on DXMT, which the toolkit does not change | Yes |
 
 For the first four that played, the fix was checked to be absent rather than assumed:
@@ -282,8 +285,8 @@ to prefer our file at all.
 | [NINJA GAIDEN 3: Razor's Edge](Ninja-Gaiden-3-Razors-Edge.md) | **DXVK** | 9 | not measured | — | — | — | not measured | — | yes |
 | [Nioh](Nioh.md) | **DXMT** | 11 | 4.0b2 | `GfeSDK.dll` | `GfeSDK_real.dll` | `p5s-video-bridge.c` | — | `BEAST_FORCE_NV12`, `BEAST_REFUSE_D3D_MANAGER` | — |
 | [Nioh 2](Nioh-2.md) | **DXMT** | 11 | 4.0b2 | `GfeSDK.dll` | `GfeSDK_real.dll` | `p5s-video-bridge.c` | — | `BEAST_FORCE_NV12`, `BEAST_REFUSE_D3D_MANAGER` | — |
-| [Nioh 3](Nioh-3.md) | D3DMetal | 12 | 4.0b2 | `amd_ags_x64.dll` | `amd_ags_x64_real.dll` | `dwo-video-bridge.c` | — | — | — |
-| [Wo Long: Fallen Dynasty](Wo-Long-Fallen-Dynasty.md) | D3DMetal | 12 | 4.0b2 | `libxess.dll` | `libxess_real.dll` | `dwo-video-bridge.c` | — | — | — |
+| [Nioh 3](Nioh-3.md) | D3DMetal | 12 | 4.0b2 | `amd_ags_x64.dll` | `amd_ags_x64_real.dll` | `dwo-video-bridge.c` | `libgstmatroska` | — | — |
+| [Wo Long: Fallen Dynasty](Wo-Long-Fallen-Dynasty.md) | D3DMetal | 12 | 4.0b2 | `libxess.dll` | `libxess_real.dll` | `dwo-video-bridge.c` | `libgstmatroska` | — | — |
 | [NieR Replicant ver.1.22474487139](NieR-Replicant.md) | D3DMetal | 11 | 4.0b2 | `dinput8.dll` | `dinput8_real.dll` | `dwo-video-bridge.c` | — | — | yes |
 | [KINGDOM HEARTS Dream Drop Distance](Kingdom-Hearts.md) | D3DMetal | 11 + 12 | not measured | `dinput8.dll` | `dinput8_real.dll` | `dwo-video-bridge.c` | — | — | yes |
 | [KINGDOM HEARTS 0.2 Birth by Sleep](Kingdom-Hearts.md) | D3DMetal | 11 | not measured | — | — | — | not measured | — | — |
@@ -300,6 +303,7 @@ to prefer our file at all.
 | [Marvel's Spider-Man 2](Spider-Man-2.md) | D3DMetal | 12 | 4.0b2 | `amd_ags_x64.dll` | `amd_ags_x64_real.dll` | `sm2-tpose-fix.c` | — | — | — |
 | [God of War](God-of-War.md) | **DXMT** | 11 | not measured | `libSceJobManager.dll` | `libSceJobManager_real.dll` | `gow-depth-fix.c` | — | — | — |
 | [Mortal Kombat 11](Mortal-Kombat-11.md) | D3DMetal, DXMT | 12, 11 | 4.0b3 | `amd_ags_x64.dll` | `amd_ags_x64_real.dll` | `mk11-face-fix.c` | — | — | — |
+| [Rayman Legends Retold](Rayman-Legends-Retold.md) | D3DMetal | 12 | 4.0b3 | `amd_ags_x64.dll` | `amd_ags_x64_real.dll` | `rayman-retold-fix.c` | — | — | — |
 
 **Carrier** is the DLL the fix rides on -- one the game already loads, chosen
 because it has nothing to do with video. **Kept as** is what the original is

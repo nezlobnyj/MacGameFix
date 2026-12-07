@@ -128,13 +128,19 @@ for dll in "$HERE"/*.dll; do
   # the D3D12 exports dynamically. Rebuild all three translation units under
   # the runtime name d3d12.dll, then apply the same semantic comparison as the
   # ordinary proxies (linker timestamps and build ids are intentionally free).
-  if [ "$name" = d3d12-fh5.dll ] || [ "$name" = d3d12-fh6.dll ]; then
+  if [ "$name" = d3d12-fh5.dll ] || [ "$name" = d3d12-fh6.dll ] || [ "$name" = fh6-plugin.dll ] || [ "$name" = fh5-plugin.dll ]; then
     out="$TMP/$name.d"; mkdir -p "$out"
     src="$HERE/fh5-d3d12"
-    profile=""
-    [ "$name" != d3d12-fh6.dll ] || { profile="-DMGF_FH6_PROFILE=1"; src="$HERE/fh6-d3d12"; }
+    profile=""; def="d3d12.def"; extra_src=""
+    # FH6's profile carries the exception chain and the guarded-call interpreter, which call
+    # ntdll's own exports (build-fh6-d3d12.sh).
+    [ "$name" != d3d12-fh6.dll ] || { profile="-DMGF_FH6_PROFILE=1 -lntdll"; src="$HERE/fh6-d3d12"; extra_src="$HERE/engine/rosetta-interp/mgf-x64-interp.c"; }
+    # The same source as the DLL NotProton's row loads: no exports, and so no DEF (build-fh6-plugin.sh).
+    # FH5's, the same way (build-fh5-plugin.sh): its source is the proxy's, with MGF_FH5_INJECT.
+    [ "$name" != fh5-plugin.dll ] || { profile="-DMGF_FH5_INJECT=1 -Wl,--exclude-all-symbols -lntdll"; def=""; }
+    [ "$name" != fh6-plugin.dll ] || { profile="-DMGF_FH6_PROFILE=1 -DMGF_FH6_INJECT=1 -Wl,--exclude-all-symbols -lntdll"; src="$HERE/fh6-d3d12"; def=""; extra_src="$HERE/engine/rosetta-interp/mgf-x64-interp.c"; }
     if ! "$CC" -shared -O2 -Wall -static-libgcc $profile -o "$out/d3d12.dll" \
-          "$src/d3d12.c" "$src/dxil_shadingrate.c" "$src/inspect.c" "$src/d3d12.def" \
+          "$src/d3d12.c" "$src/dxil_shadingrate.c" "$src/inspect.c" ${extra_src:+"$extra_src"} ${def:+"$src/$def"} \
           2>"$out/err"; then
       printf '  %-32s !! shared Forza D3D12 source does not compile\n' "$name"
       [ "$VERBOSE" = 1 ] && sed 's/^/       /' "$out/err"
@@ -151,7 +157,7 @@ for dll in "$HERE"/*.dll; do
     n_gone="$(printf '%s' "$gone" | grep -c . )"
     n_came="$(printf '%s' "$came" | grep -c . )"
     if [ "$exp_delta" = 0 ] && [ "$n_gone" = 0 ] && [ "$n_came" = 0 ]; then
-      printf '  %-32s ok   fh5-d3d12/ (%s profile)\n' "$name" "${name#d3d12-}"
+      printf '  %-32s ok   %s/ (%s profile)\n' "$name" "$(basename "$src")" "${name#d3d12-}"
     else
       drifted=$((drifted + 1))
       printf '  %-32s DRIFT  shared Forza D3D12 source  (exports %s, strings -%s +%s)\n' \
@@ -308,7 +314,7 @@ while IFS= read -r root; do
     n="$(basename "${b%/}")"
     [ ${#n} -gt 5 ] || continue
     case "$n" in Steam|steam) continue ;; esac
-    hits="$(grep -rl -- "$n" "$HERE" "$ROOT/tools" "$ROOT/legacy" "$ROOT/README.md" \
+    hits="$(grep -rl -- "$n" "$HERE" "$ROOT/tools" "$ROOT/legacy" "$ROOT/README.md" "$ROOT/docs" \
               "$ROOT/process-features.json" "$ROOT"/app/*.swift "$ROOT"/app/*.sh 2>/dev/null \
             | grep -v '/check-builds\.sh$' || true)"
     [ -n "$hits" ] || continue
@@ -400,7 +406,9 @@ for f in sorted((root/"fixes").glob("install-*.sh")):
         if not any(name.encode() in b for b in data.values()):
             bad.append(f"{f.name} names {name}, and none of its DLLs ({', '.join(dlls) or 'none'}) carries it")
     for d, b in data.items():
-        if d.startswith("ng3-") or d == "mgvf-asf-reader.dll":
+        # mgf-game-fixes.dll is no game's fix: it is the loader every installer with the row's
+        # way names, and its log is its own, in NotProton's plugins folder, never beside a game.
+        if d.startswith("ng3-") or d in ("mgvf-asf-reader.dll", "mgf-game-fixes.dll"):
             continue
         for found in sorted(logs(b) - set(names)):
             bad.append(f"{d} writes {found} beside itself, and {f.name} has no MGVF-LOG for it")
@@ -412,6 +420,28 @@ sys.exit(1 if bad else 0)
 PY
 then :; else log_drift=1; fi
 
+# The GStreamer decoders (libgst*.dylib) are GStreamer's own plugins with libopus and libvpx
+# inside, built by build-gst-codecs.sh from sources outside this repository (minutes, and a
+# runner to link against). Not built again here: each is checked against the sha256
+# gst-codecs-LICENCES.md records, and one with no record there counts as unattributed.
+# gst-codecs/check.sh is what shows they decode.
+echo
+for lib in "$HERE"/libgst*.dylib; do
+  [ -f "$lib" ] || continue
+  name="$(basename "$lib")"
+  want="$(grep -E "\`$name\`" "$HERE/gst-codecs-LICENCES.md" 2>/dev/null | grep -oE '[0-9a-f]{64}' | tail -1)"
+  have="$(shasum -a256 "$lib" | cut -d' ' -f1)"
+  if [ -z "$want" ]; then
+    printf '  %-32s ?  a decoder with no sha256 in gst-codecs-LICENCES.md\n' "$name"
+    missing_source=$((missing_source + 1))
+  elif [ "$want" = "$have" ]; then
+    printf '  %-32s ok   decoder, matches its recorded sha256\n' "$name"
+  else
+    printf '  %-32s DRIFTED  decoder, does not match its recorded sha256\n' "$name"
+    drifted=$((drifted + 1))
+  fi
+done
+
 # The other copy of every one of these: the app runs the copies in its bundle
 # (or in a newer signed catalog), not these. A copy that differs from fixes/
 # is an app built before the last change here.
@@ -420,7 +450,7 @@ bundle="$ROOT/app/MacGameFix.app/Contents/Resources"
 bundle_drift=0
 if [ -d "$bundle" ]; then
   compared=0
-  for f in "$HERE"/*.dll "$HERE"/install-*.sh "$HERE"/pe.pl "$HERE"/bottles.sh "$HERE"/sm2-shadertool \
+  for f in "$HERE"/*.dll "$HERE"/*.dylib "$HERE"/install-*.sh "$HERE"/pe.pl "$HERE"/bottles.sh "$HERE"/sm2-shadertool \
            "$HERE"/*-LICENCES.md "$HERE"/*.recipes; do
     [ -f "$f" ] || continue
     b="$bundle/$(basename "$f")"
@@ -473,8 +503,78 @@ for d in fixes engine/modules; do
   esac
 done
 
+# EARLIER BUILDS. An installer replaces a library in NotProton's plugin folder only when it is
+# the one shipped or a build np-plugin-shared.conf names under "earlier": any other is taken for
+# someone else's and left. mgf-engine.dylib was rebuilt twice (#185, #192) without the build
+# before being named there, and the folder kept the old library (found 2026-11-27). So every
+# build of it this repository ever committed, but the current one, has to be in that list.
+# History is asked of git; a tree with no history (a source archive) has nothing to ask.
+earlier_drift=0
+if git -C "$HERE" rev-parse --git-dir >/dev/null 2>&1 && [ "$(git -C "$HERE" rev-parse --is-shallow-repository)" = false ]; then
+  listed="$(sed -n 's/^# earlier = //p' "$HERE/np-plugin-shared.conf")"
+  current="$(shasum -a 256 "$HERE/mgf-engine.dylib" | cut -d' ' -f1)"
+  builds=0
+  for commit in $(git -C "$HERE" log --format=%H -- mgf-engine.dylib); do
+    sha="$(git -C "$HERE" show "$commit:fixes/mgf-engine.dylib" 2>/dev/null | shasum -a 256 | cut -d' ' -f1)"
+    builds=$((builds + 1))
+    [ "$sha" = "$current" ] && continue
+    case " $listed " in *" $sha "*) ;; *)
+      echo "  earlier builds: mgf-engine.dylib of $(git -C "$HERE" log -1 --format='%h (%s)' "$commit") is not under \"earlier\" in np-plugin-shared.conf: $sha"
+      earlier_drift=1 ;;
+    esac
+  done
+  [ "$earlier_drift" = 0 ] && echo "  earlier builds: all $builds committed builds of mgf-engine.dylib are the current one or named in np-plugin-shared.conf"
+else
+  echo "  earlier builds: no git history here, not checked"
+fi
+
+# THE PLUGINS' LIBRARIES. The NotProton plugins' libraries are committed in fixes/, built by
+# build-plugins.sh and signed by tools/sign-payload.sh, and the catalog carries those files. A
+# source changed without them being built again would ship the old library under the new source.
+# So they are built again here and their code compared: the text and the strings of both
+# architectures, which a signature does not touch (sign-payload.sh checks that when it signs).
+# The same compiler gives the same code for the same source; a newer Xcode may not, and then
+# this says so too: build them again with it.
+echo
+plug_drift=0
+plug_code() {
+  local a
+  for a in x86_64 arm64; do
+    /usr/bin/otool -arch "$a" -t "$1" | tail -n +2
+    /usr/bin/otool -arch "$a" -s __TEXT __cstring "$1" | tail -n +2
+  done | shasum -a 256 | cut -d' ' -f1
+}
+PLUG="$TMP/plugins"
+if /bin/bash "$HERE/build-plugins.sh" "$PLUG" > /dev/null 2> "$TMP/plugins.err"; then
+  plug_same=0
+  for p in d3dmetal-freeze d3dmetal-notifier tcp-noopt mgf-shaders mgf-controls; do
+    if [ ! -f "$HERE/$p.dylib" ]; then
+      echo "  plugins: fixes/$p.dylib is missing; fixes/build-plugins.sh builds it and tools/sign-payload.sh signs it"
+      plug_drift=1
+    elif [ "$(plug_code "$HERE/$p.dylib")" = "$(plug_code "$PLUG/$p.dylib")" ]; then
+      plug_same=$((plug_same + 1))
+    else
+      echo "  plugins: fixes/$p.dylib is not what its source builds now; run fixes/build-plugins.sh, then tools/sign-payload.sh"
+      plug_drift=1
+    fi
+  done
+  # The FEX tool's winedevice.exe is a Windows program, built the same from the same source
+  # (no time in it): compared whole. Without llvm-mingw it is not built, and that is said.
+  if [ ! -f "$PLUG/mgf-winedevice-fex.exe" ]; then
+    echo "  plugins: fixes/mgf-winedevice-fex.exe was not built again (no llvm-mingw): not compared"
+  elif ! cmp -s "$PLUG/mgf-winedevice-fex.exe" "$HERE/mgf-winedevice-fex.exe"; then
+    echo "  plugins: fixes/mgf-winedevice-fex.exe is not what its source builds now; run fixes/build-plugins.sh"
+    plug_drift=1
+  fi
+  [ "$plug_drift" = 0 ] && echo "  plugins: all $plug_same libraries in fixes/ are what their sources build"
+else
+  echo "  plugins: they could not be built again: $(tail -1 "$TMP/plugins.err")"
+  plug_drift=1
+fi
+
 echo
 echo "  $checked rebuilt and compared, $drifted drifted, $missing_source unattributed"
 [ "$drifted" = 0 ] && [ "$bundle_drift" = 0 ] && [ "$missing_source" = 0 ] \
-  && [ "$decl_drift" = 0 ] && [ "$log_drift" = 0 ] && [ "$name_leak" = 0 ] && [ "$sig_drift" = 0 ] || exit 1
+  && [ "$decl_drift" = 0 ] && [ "$log_drift" = 0 ] && [ "$name_leak" = 0 ] && [ "$sig_drift" = 0 ] \
+  && [ "$earlier_drift" = 0 ] && [ "$plug_drift" = 0 ] || exit 1
 exit 0
