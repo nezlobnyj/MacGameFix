@@ -1,4 +1,5 @@
-// Games tab and its table cells / supported patches sheet.
+// Games section: unified game library with per-game inspector for Launch, Patch,
+// Game Mode, Background throttling, Fans, FSR 4 bottle, and Controller settings.
 //
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,141 +9,557 @@ import SwiftUI
 
 struct GamesView: View {
     @ObservedObject var model: Model
-    @State private var search = ""
-    @State private var filter = "All"
-    @State private var selection = Set<String>()
     @State private var supported = false
     @State private var instructionsFor: Game?
+    @State private var padGame: InstalledGame?
+    @State private var reportGame: ProbeGame?
+    @FocusState private var searchFocused: Bool
 
     private func hit(_ entry: LibraryEntry) -> Hit? { entry.hitID.flatMap { model.hitsByID[$0] } }
+
     private var rows: [LibraryEntry] {
         model.libraryEntries.filter { entry in
             let patch = hit(entry)
             if model.onlyReview && patch.map({ model.keptLine($0)?.needsUser == true }) != true { return false }
-            if filter == "Patch available" && patch == nil { return false }
-            if filter == "Needs attention" && patch.map({ [.outdated, .half, .broken, .blocked, .noRecipe, .noCarrier].contains($0.state) }) != true { return false }
-            return search.isEmpty || entry.profile.name.localizedCaseInsensitiveContains(search)
+            if model.gamesFilter == "Patch available" && patch == nil { return false }
+            if model.gamesFilter == "Needs attention" && patch.map({ [.outdated, .half, .broken, .blocked, .noRecipe, .noCarrier].contains($0.state) }) != true { return false }
+            return model.gamesSearch.isEmpty || entry.profile.name.localizedCaseInsensitiveContains(model.gamesSearch)
         }
     }
 
+    private var selectedEntry: LibraryEntry? {
+        guard let id = model.selectedGameID else { return nil }
+        return rows.first { $0.id == id }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                TextField("Search games", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                Picker("Show", selection: $filter) {
+        VStack(alignment: .leading, spacing: 0) {
+            // Top bar
+            HStack(spacing: 8) {
+                TextField("Search games", text: $model.gamesSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 240)
+                    .focused($searchFocused)
+                Picker("Show", selection: $model.gamesFilter) {
                     ForEach(["All", "Patch available", "Needs attention"], id: \.self) { Text($0) }
-                }.labelsHidden().fixedSize()
+                }
+                .labelsHidden()
+                .fixedSize()
                 if !model.toReview.isEmpty {
-                    Toggle("Only marked games to review", isOn: $model.onlyReview).font(.caption)
+                    Toggle("Needs review", isOn: $model.onlyReview).font(.caption)
                 }
                 Spacer()
                 if model.busy {
                     if let progress = model.progress {
-                        ProgressView(value: progress).frame(width: 160).accessibilityLabel("Patch progress")
+                        ProgressView(value: progress).frame(width: 110).accessibilityLabel("Patch progress")
                     } else {
                         ProgressView().controlSize(.small).accessibilityLabel("Working")
                     }
                 }
-                Button("Scan") { model.scan() }.disabled(model.busy)
-                Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
-            }
-            Table(rows, selection: $selection) {
-                TableColumn("") { entry in
-                    HStack {
-                        Spacer(minLength: 0)
-                        if entry.profile.launchScript != nil || entry.steamBottles.isEmpty {
-                            Button { model.launch(entry) } label: { Image(systemName: "play.circle") }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Launch \(entry.profile.name)")
-                                .help("Launch \(entry.profile.name)")
-                                .disabled(model.busy)
-                        } else {
-                            Menu {
-                                if entry.nativeSteam { Button("Mac Steam") { model.launch(entry) } }
-                                ForEach(entry.steamBottles, id: \.path) { bottle in
-                                    Button("\(bottle.lastPathComponent) — \(bottle.deletingLastPathComponent().path)") { model.launch(entry, bottle: bottle) }
-                                }
-                            } label: { Image(systemName: "play.fill") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                            .accessibilityLabel("Launch \(entry.profile.name)")
-                            .help("Choose where to launch \(entry.profile.name)")
-                            .disabled(model.busy)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }.width(36)
-                TableColumn("Game") { entry in
-                    VStack(alignment: .leading, spacing: 3) {
-                        GameNameCell(game: entry.profile)
-                        if let patch = hit(entry), patch.game.testing != nil || patch.game.supportStatus == "WIP" {
-                            Text(patch.game.supportStatus == "WIP" ? "WIP" : "Testing").font(.caption).foregroundStyle(.orange)
-                        }
-                    }.padding(.vertical, 4).help(entry.folder.path)
-                }.width(min: 140, ideal: 200)
-                TableColumn("Source") { entry in
-                    Text(entry.profile.isSteam ? "Steam" : "Local").foregroundStyle(.secondary)
-                }.width(65)
-                TableColumn("Patch") { entry in
-                    if let patch = hit(entry) { GameStatusCell(hit: patch, model: model) }
-                    else { Text("Not available").foregroundStyle(.secondary) }
-                }.width(min: 110, ideal: 145)
-                TableColumn("Requires") { entry in
-                    if let patch = hit(entry) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(patch.game.requirementNote ?? "—").font(.caption).foregroundStyle(.secondary)
-                            if patch.game.instructions != nil {
-                                Button("Instructions…") { instructionsFor = patch.game }.buttonStyle(.link).font(.caption)
-                            }
-                            ForEach(model.missingImprovements(patch.game)) { part in
-                                Button("Install \(part.title)…") { model.setAllEngine(part, true) }
-                                    .font(.caption).disabled(model.busy)
-                            }
-                        }.help(patch.game.why)
-                    }
-                }.width(min: 100, ideal: 140)
-                TableColumn("Keep applied") { entry in
-                    if let patch = hit(entry) {
-                        Toggle("Keep applied", isOn: Binding(get: { model.isKept(patch) }, set: { model.setKept(patch, $0) }))
-                            .labelsHidden().toggleStyle(.checkbox)
-                            .disabled(model.busy || (!patch.keepable && !model.isKept(patch)))
-                            .help(patch.game.byHand.map { "Installed from here only. " + $0 }
-                                  ?? "Maintain this patch in the background after game updates and accepted patch-catalog updates.")
-                    }
-                }.width(82)
-                TableColumn("Actions") { entry in
-                    if let patch = hit(entry) { PatchActionsCell(hit: patch, model: model) }
-                }.width(min: 95, ideal: 120)
-                TableColumn("Goes into") { entry in
-                    if let patch = hit(entry) { GamePrefixCell(hit: patch, model: model) }
-                }.width(min: 95, ideal: 125)
-            }
-            .frame(minHeight: 280)
-            .onChange(of: selection) { _, selected in
-                let hitIDs = Set(model.libraryEntries.filter { selected.contains($0.id) }.compactMap(\.hitID))
-                for i in model.hits.indices { model.hits[i].selected = hitIDs.contains(model.hits[i].id) && model.hits[i].selectable }
-            }
-            HStack {
                 Button("Supported Patches…") { supported = true }
-                Text("Quit a game before installing or removing its patch.").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if model.selected.count == 1, model.selected.first?.game.exe.lowercased() == "forzahorizon6.exe" {
-                    Menu("Diagnostics") {
-                        Button("Enable HUD and counters") { model.setFH6Diagnostics(true) }
-                        Button("Disable HUD and counters") { model.setFH6Diagnostics(false) }
-                    }.disabled(model.busy)
-                }
-                Button("It Works…") { model.fixReport(.works) }.disabled(model.busy || model.fixReportHit(.works) == nil)
-                Button("Works Without the Fix…") { model.fixReport(.without) }.disabled(model.busy || model.fixReportHit(.without) == nil)
+                Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
+                Button("Scan") {
+                    model.scan()
+                    model.refreshPerGameStates()
+                }.disabled(model.busy)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background {
+                // Hidden Cmd+F shortcut to focus search field
+                Button("") { searchFocused = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .hidden()
+            }
+
+            Divider()
+
             if !model.programsFolderExists {
-                Text("CrossOver’s configured Programs folder is unavailable. Check System Integration in CrossOver preferences.")
-                    .font(.caption).foregroundStyle(.orange)
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("CrossOver’s configured Programs folder is unavailable. Check System Integration in CrossOver preferences.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                Divider()
             }
+
+            HSplitView {
+                // Left: Clean Game List
+                List(rows, selection: $model.selectedGameID) { entry in
+                    GameLibraryRow(entry: entry, hit: hit(entry), model: model)
+                        .tag(entry.id)
+                }
+                .listStyle(.inset)
+                .frame(minWidth: 260, idealWidth: 320)
+                .overlay {
+                    if rows.isEmpty {
+                        VStack(spacing: 6) {
+                            Text(model.libraryEntries.isEmpty ? "No games found" : "No games match")
+                                .font(.headline).foregroundStyle(.secondary)
+                            if model.libraryEntries.isEmpty {
+                                Text("Click Scan or Add Folder… to discover Steam and CrossOver games.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // Right: Unified Per-Game Inspector
+                Group {
+                    if let entry = selectedEntry {
+                        GameInspectorView(
+                            entry: entry,
+                            hit: hit(entry),
+                            model: model,
+                            onShowInstructions: { instructionsFor = $0 },
+                            onConfigurePad: { padGame = $0 },
+                            onReport: { openReport(for: entry) }
+                        )
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.largeTitle).foregroundStyle(.tertiary)
+                            Text(model.selectedGameID != nil && !rows.isEmpty
+                                 ? "Selected game is hidden by filter"
+                                 : "Select a game to configure")
+                                .font(.headline).foregroundStyle(.secondary)
+                            Text("Launch, patches, Game Mode, background throttling, fans, FSR 4, and controller settings appear here.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 280)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onAppear {
+            if model.settingsReady { model.refreshPerGameStates() }
+            if model.selectedGameID == nil { model.selectedGameID = rows.first?.id }
+        }
+        .onChange(of: model.selectedGameID) { _, newID in
+            let hitIDs = Set(model.libraryEntries.filter { $0.id == newID }.compactMap(\.hitID))
+            for i in model.hits.indices { model.hits[i].selected = hitIDs.contains(model.hits[i].id) && model.hits[i].selectable }
         }
         .sheet(isPresented: $supported) { SupportedPatchesSheet(games: model.games) }
         .sheet(item: $instructionsFor) { InstructionsSheet(game: $0) }
+        .sheet(item: $padGame, onDismiss: { model.refreshPerGameStates() }) { game in PadGameSheet(game: game, model: model) }
+        .sheet(item: $reportGame) { game in ReportSheet(game: game, model: model) }
+    }
+
+    private func openReport(for entry: LibraryEntry) {
+        if model.probeGames.isEmpty { model.scanProbe() }
+        let targetFolder = entry.folder.canonicalPath
+        if let existing = model.probeGames.first(where: {
+            $0.profile.appid == entry.profile.appid && $0.folder.canonicalPath == targetFolder
+        }) {
+            reportGame = existing
+        } else {
+            let places = entry.profile.bottle.map { [$0.lastPathComponent] }
+                ?? entry.steamBottles.map(\.lastPathComponent)
+            reportGame = ProbeGame(
+                appid: entry.profile.appid,
+                name: entry.profile.name,
+                folder: entry.folder,
+                places: places,
+                executable: entry.profile.executable,
+                iconURL: entry.profile.iconURL,
+                prefixes: Libraries.prefixes(for: entry.folder)
+            )
+        }
     }
 }
+
+// MARK: - Game List Row
+
+private struct GameLibraryRow: View {
+    let entry: LibraryEntry
+    let hit: Hit?
+    @ObservedObject var model: Model
+
+    private var bottlePaths: [String] {
+        if let b = entry.profile.bottle { return [b.canonicalPath] }
+        return entry.steamBottles.map(\.canonicalPath)
+    }
+
+    private var activeFSR4Bottle: FSR4.BottleEntry? {
+        guard model.settings.fsr4 else { return nil }
+        return bottlePaths.compactMap { model.perGame.fsr4Bottles[$0] }.first { $0.enabled }
+    }
+
+    private var isFanActive: Bool {
+        guard model.fansState != .absent, let exe = entry.profile.executable else { return false }
+        return model.perGame.fanSelectedPaths.contains(exe.canonicalPath)
+    }
+
+    private var hasPadCustom: Bool {
+        !(model.pad.games[entry.profile.appid]?.options ?? PadOptions()).isEmpty
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            GameListIcon(game: entry.profile)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(entry.profile.name)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    if let hit, hit.game.testing != nil || hit.game.supportStatus == "WIP" {
+                        FeaturePill(text: hit.game.supportStatus == "WIP" ? "WIP" : "Testing", color: .orange)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(entry.profile.bottle?.lastPathComponent ?? (entry.profile.isSteam ? "Steam" : "Local"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let hit {
+                        FeaturePill(text: hit.state.label, color: hit.state.color)
+                    }
+                    if let fsr4 = activeFSR4Bottle {
+                        FeaturePill(text: fsr4.fgMode == .metalfx ? "FSR 4" : "FSR 4·ANR", color: .purple)
+                    }
+                    if isFanActive {
+                        FeaturePill(text: "Fans", color: .orange)
+                    }
+                    if hasPadCustom {
+                        FeaturePill(text: "Pad", color: .blue)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.vertical, 4)
+        .help(entry.folder.path)
+    }
+}
+
+// MARK: - Unified Per-Game Inspector
+
+private struct GameInspectorView: View {
+    let entry: LibraryEntry
+    let hit: Hit?
+    @ObservedObject var model: Model
+    let onShowInstructions: (Game) -> Void
+    let onConfigurePad: (InstalledGame) -> Void
+    let onReport: () -> Void
+
+    private var gmGame: GameMode.ExcludedGame { GameMode.ExcludedGame(entry) }
+    private var bgGame: BackgroundLimit.ExcludedGame { BackgroundLimit.ExcludedGame(entry) }
+
+    private var candidateBottles: [URL] {
+        if let b = entry.profile.bottle { return [b] }
+        return entry.steamBottles
+    }
+
+    private var isDirectlyExcludedFromGameMode: Bool {
+        model.perGame.gameModeExcludedIDs.contains(gmGame.id)
+    }
+
+    private var isVetoedByGameModeAlias: Bool {
+        guard !isDirectlyExcludedFromGameMode, let exe = entry.profile.executable else { return false }
+        return model.perGame.gameModeBlockedNames.contains(exe.lastPathComponent.lowercased())
+    }
+
+    private var isGameModeIncluded: Bool {
+        !isDirectlyExcludedFromGameMode && !isVetoedByGameModeAlias
+    }
+
+    private var isCrossOverOnly: Bool {
+        BackgroundLimit.isCrossOverOnly(
+            entry: entry,
+            crossOverLibraries: model.perGame.crossOverLibraries,
+            notProton: model.perGame.notProtonAvailable
+        )
+    }
+
+    private var bgGMState: BackgroundLimit.GameModeExclusionState {
+        BackgroundLimit.gameModeExclusionState(
+            gameID: bgGame.id,
+            executable: bgGame.executable,
+            crossOverOnly: isCrossOverOnly,
+            gameModeExcludedIDs: model.perGame.gameModeExcludedIDs,
+            gameModeBlockedNames: model.perGame.gameModeBlockedNames
+        )
+    }
+
+    private var isBGIncluded: Bool {
+        bgGMState != .lockedByGameMode && !model.perGame.bgExcludedIDs.contains(bgGame.id)
+    }
+
+    private var hasExe: Bool {
+        entry.profile.executable?.pathExtension.lowercased() == "exe"
+    }
+
+    private var isFanSelected: Bool {
+        guard let exe = entry.profile.executable else { return false }
+        return model.perGame.fanSelectedPaths.contains(exe.canonicalPath)
+    }
+
+    private var padSummary: String {
+        let changes = model.pad.effective(entry.profile.appid, presets: model.padPresets).differences(from: model.pad.defaults)
+        guard !changes.isEmpty else { return "Uses Every Game’s defaults" }
+        let own = model.pad.games[entry.profile.appid]?.options ?? PadOptions()
+        return changes.summary.joined(separator: ", ") + (own.isEmpty ? " (suggested)" : "")
+    }
+
+    private var visibleError: String? {
+        guard !model.perGameError.isEmpty else { return nil }
+        if model.perGameErrorGameID == nil || model.perGameErrorGameID == entry.id {
+            return model.perGameError
+        }
+        return nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Inspector Header
+            HStack(spacing: 12) {
+                PadCover(appid: entry.profile.appid, height: 48, iconURL: entry.profile.iconURL)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.profile.name).font(.title3.weight(.semibold)).lineLimit(2)
+                    Text(subtitleText)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                launchControl
+                Menu {
+                    Button("Reveal Folder in Finder") {
+                        NSWorkspace.shared.selectFile(entry.profile.executable?.path ?? entry.folder.path,
+                                                      inFileViewerRootedAtPath: entry.folder.path)
+                    }
+                    Divider()
+                    Button("Report an Issue…") { onReport() }
+                    if let hit {
+                        Button("It Works…") {
+                            model.fixReport(.works, hit: hit)
+                        }.disabled(model.busy || model.fixReportHit(.works, for: hit) == nil)
+                        Button("Works Without the Fix…") {
+                            model.fixReport(.without, hit: hit)
+                        }.disabled(model.busy || model.fixReportHit(.without, for: hit) == nil)
+                        if hit.game.exe.lowercased() == "forzahorizon6.exe" {
+                            Divider()
+                            Button("Enable FH6 HUD & Counters") { model.setFH6Diagnostics(true, hit: hit) }
+                                .disabled(model.busy)
+                            Button("Disable FH6 HUD & Counters") { model.setFH6Diagnostics(false, hit: hit) }
+                                .disabled(model.busy)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .accessibilityLabel("More actions for \(entry.profile.name)")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("More actions and diagnostics")
+            }
+            .padding(16)
+
+            Divider()
+
+            Form {
+                if let err = visibleError {
+                    Section {
+                        Text(err).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                // 1. Patch section (only shown if a catalog patch exists for this game)
+                if let hit {
+                    Section {
+                        LabeledContent("Status") {
+                            GameStatusCell(hit: hit, model: model)
+                        }
+                        LabeledContent("Action") {
+                            PatchActionsCell(hit: hit, model: model)
+                        }
+                        Toggle("Keep patch applied automatically", isOn: Binding(
+                            get: { model.isKept(hit) },
+                            set: { model.setKept(hit, $0) }
+                        ))
+                        .disabled(model.busy || (!hit.keepable && !model.isKept(hit)))
+                        LabeledContent("Target") {
+                            GamePrefixCell(hit: hit, model: model)
+                        }
+                        if let req = hit.game.requirementNote {
+                            LabeledContent("Requires") {
+                                Text(req).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if hit.game.instructions != nil {
+                            Button("View Special Instructions…") { onShowInstructions(hit.game) }
+                        }
+                        ForEach(model.missingImprovements(hit.game)) { part in
+                            Button("Install \(part.title) module…") { model.setAllEngine(part, true) }
+                                .disabled(model.busy)
+                        }
+                    } header: {
+                        Text("Game Patch")
+                    } footer: {
+                        Text("Quit the game before installing or removing its patch.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                // 2. System & Power per-game toggles
+                Section("System & Power") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Toggle("Include in automatic Game Mode", isOn: Binding(
+                            get: { model.settings.gameMode && isGameModeIncluded },
+                            set: { model.setGameModeIncluded($0, for: entry) }
+                        ))
+                        .disabled(model.busy || !model.settings.gameMode || isVetoedByGameModeAlias)
+                        if isVetoedByGameModeAlias {
+                            Text("Excluded via another game sharing \(entry.profile.executable?.lastPathComponent ?? "this executable").")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else if !model.settings.gameMode {
+                            Text("Enable Game Mode integration in System & Power first.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if hasExe {
+                        let bgEffective = BackgroundLimit.effectiveEnabled(requested: model.settings.backgroundLimit,
+                                                                           gameMode: model.settings.gameMode)
+                        let bgRouteUnavailable = isCrossOverOnly && !model.settings.gameMode
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle("Background throttling (\(model.settings.backgroundLimitFPS) FPS)", isOn: Binding(
+                                get: { bgEffective && !bgRouteUnavailable && isBGIncluded },
+                                set: { model.setBackgroundLimitIncluded($0, for: entry) }
+                            ))
+                            .disabled(model.busy || !bgEffective || bgRouteUnavailable || bgGMState == .lockedByGameMode)
+                            if bgRouteUnavailable {
+                                Text("Requires Game Mode integration for CrossOver games.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else if bgGMState == .lockedByGameMode {
+                                Text("Excluded via Game Mode.").font(.caption).foregroundStyle(.secondary)
+                            } else if bgGMState == .crossOverExcludedByGameMode {
+                                Text("CrossOver launch excluded by Game Mode.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Toggle("Max fans while running", isOn: Binding(
+                            get: { isFanSelected },
+                            set: { model.setFansOverride($0, for: entry) }
+                        ))
+                        .disabled(model.busy || model.fansState == .absent)
+                        .help(model.fansState == .absent
+                              ? "Enable Fans in System & Power first."
+                              : "Ramps fans to 100% while \(entry.profile.executable?.lastPathComponent ?? "this game") runs.")
+                    }
+                }
+
+                // 3. Graphics (FSR 4) for this game's bottle(s)
+                if !candidateBottles.isEmpty {
+                    let fsrReady = model.fsr4RuntimeReady
+                    let anrAvailable = model.fsr4ANRAvailable
+
+                    Section {
+                        let duplicateNames = Set(Dictionary(grouping: candidateBottles, by: \.lastPathComponent).filter { $0.value.count > 1 }.keys)
+                        ForEach(candidateBottles, id: \.path) { bURL in
+                            let bp = bURL.canonicalPath
+                            let fsr4Entry = model.perGame.fsr4Bottles[bp]
+                            let currentEnabled = fsr4Entry?.enabled == true
+                            let currentFG = fsr4Entry?.fgMode ?? .metalfx
+                            let bottleLabel = duplicateNames.contains(bURL.lastPathComponent)
+                                ? "\(bURL.lastPathComponent) (\(bURL.deletingLastPathComponent().lastPathComponent))"
+                                : bURL.lastPathComponent
+
+                            Toggle("Enable FSR 4 for bottle “\(bottleLabel)”", isOn: Binding(
+                                get: { model.settings.fsr4 && currentEnabled },
+                                set: { model.setFSR4ForBottle(bottlePath: bp, enabled: $0, forGameID: entry.id) }
+                            ))
+                            .disabled(model.busy || !model.settings.fsr4 || !fsrReady)
+
+                            Picker(candidateBottles.count > 1 ? "Frame Gen (\(bottleLabel))" : "Frame Generation", selection: Binding(
+                                get: { currentFG },
+                                set: { model.setFSR4ForBottle(bottlePath: bp, frameGen: $0, forGameID: entry.id) }
+                            )) {
+                                ForEach(FSR4.FrameGen.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .disabled(model.busy || !model.settings.fsr4 || !fsrReady || !currentEnabled || (!anrAvailable && currentFG == .metalfx))
+                        }
+                    } header: {
+                        Text("Graphics (FSR 4)")
+                    } footer: {
+                        Text(model.settings.fsr4 && fsrReady
+                             ? "Applies bottle-wide on next launch; ANR mode updates live."
+                             : "Enable FSR 4 in the FSR 4 section first.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                // 4. Controller (Game Feel)
+                Section("Controller (DualSense)") {
+                    LabeledContent("Profile") {
+                        HStack(spacing: 8) {
+                            Text(padSummary)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(2).multilineTextAlignment(.trailing)
+                            Button("Configure…") { onConfigurePad(entry.profile) }
+                        }
+                    }
+                    if !model.padAvailable {
+                        Text("Install the DualSense controllers module in Runners & Patches to apply to CrossOver games.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                // 5. Location
+                Section("Location") {
+                    Text(entry.profile.executable?.path ?? entry.folder.path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+            }
+            .formStyle(.grouped)
+        }
+    }
+
+    private var subtitleText: String {
+        var parts: [String] = [entry.profile.isSteam ? "Steam" : "Local"]
+        if let bottle = candidateBottles.first {
+            parts.append(candidateBottles.count > 1
+                         ? "\(candidateBottles.count) CrossOver bottles"
+                         : "Bottle: \(bottle.lastPathComponent)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var launchControl: some View {
+        if entry.profile.launchScript != nil || entry.steamBottles.isEmpty {
+            Button { model.launch(entry) } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy)
+        } else {
+            Menu {
+                if entry.nativeSteam { Button("Mac Steam") { model.launch(entry) } }
+                ForEach(entry.steamBottles, id: \.path) { bottle in
+                    Button("\(bottle.lastPathComponent) — \(bottle.deletingLastPathComponent().path)") {
+                        model.launch(entry, bottle: bottle)
+                    }
+                }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy)
+        }
+    }
+}
+
+// MARK: - Patch Subviews (reused by Inspector & Runners)
 
 struct PatchActionsCell: View {
     let hit: Hit
@@ -156,7 +573,7 @@ struct PatchActionsCell: View {
         }
     }
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
             Button(title) { model.patchAction(hit, install: true, reinstall: true) }
                 .disabled(model.busy || hit.blocker != nil)
             Menu {
@@ -164,7 +581,11 @@ struct PatchActionsCell: View {
                 Button("Install & Keep Applied") { model.patchAction(hit, install: true, reinstall: true, keep: true) }.disabled(hit.blocker != nil || !hit.keepable)
                 Button("Remove and stop keeping applied") { model.patchAction(hit, install: false) }
                     .disabled(!hit.selectable || hit.state == .absent)
-            } label: { Image(systemName: "ellipsis").help("More patch actions") }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .accessibilityLabel("More patch actions")
+                    .help("More patch actions")
+            }
             .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().disabled(model.busy)
         }
     }

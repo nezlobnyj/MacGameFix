@@ -45,12 +45,14 @@ extension Model {
         if on, let me = Bundle.main.executablePath {
             do {
                 try LaunchAgent.enable(executable: me)
+                MenuBarAgent.shared?.setMenuBarEnabled(true)
                 logEvent("Menu bar agent enabled.")
             } catch {
-                logEvent("Could not start the agent: \(error.localizedDescription)")
+                logEvent("Could not enable the menu bar agent: \(error.localizedDescription)")
             }
         } else {
             LaunchAgent.disable()
+            MenuBarAgent.shared?.setMenuBarEnabled(false)
             logEvent("Menu bar agent disabled.")
         }
         agentOn = LaunchAgent.enabled

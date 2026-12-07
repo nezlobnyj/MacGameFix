@@ -35,6 +35,7 @@
 #include <limits.h>
 #include <strings.h>
 #include <sys/proc.h>
+#include <sys/resource.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -434,7 +435,52 @@ static int inside(const char *file, const char *directory) {
   return length && !strncmp(file, directory, length) && file[length] == '/';
 }
 
-static int wanted(void) {
+static int background_auto_enabled(const char *home, uid_t user) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/Library/Application Support/MacGameFix/fan-background-auto", home);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return 0;
+  struct stat st;
+  char buf[32] = {0};
+  ssize_t n = (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == user && st.st_size <= 64)
+    ? read(fd, buf, sizeof buf - 1) : -1;
+  close(fd);
+  return n > 0 && atoi(buf) != 0;
+}
+
+static pid_t read_frontmost_pid(const char *home, uid_t user) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/Library/Application Support/MacGameFix/frontmost-pid", home);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return 0;
+  struct stat st;
+  char buf[64] = {0};
+  ssize_t n = (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == user && st.st_size <= 128)
+    ? read(fd, buf, sizeof buf - 1) : -1;
+  close(fd);
+  if (n <= 0) return 0;
+  long v = strtol(buf, NULL, 10);
+  if (v <= 0 || v > INT_MAX) return 0;
+  struct proc_bsdinfo info;
+  if (proc_pidinfo((pid_t)v, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info
+      || info.pbi_uid != user || info.pbi_status == SZOMB) return 0;
+  return (pid_t)v;
+}
+
+static int pid_is_backgrounded(pid_t game_pid, pid_t frontmost_pid,
+                               const GamePID *processes, size_t count) {
+  errno = 0;
+  if (getpriority(PRIO_DARWIN_PROCESS, (id_t)game_pid) == PRIO_DARWIN_BG && errno == 0) return 1;
+  if (frontmost_pid <= 0) return 0;
+  if (frontmost_pid == game_pid) return 0;
+  if (descendant(game_pid, frontmost_pid, processes, count)) return 0;
+  if (descendant(frontmost_pid, game_pid, processes, count)) return 0;
+  return 1;
+}
+
+// Returns: 0 = no opted-in game running, 1 = opted-in game running in foreground,
+//          2 = opted-in game running only in background (with background-auto on).
+static int wanted_state(void) {
   struct stat st;
   if (stat("/dev/console", &st)) return 0;
   uid_t user = st.st_uid;
@@ -443,6 +489,8 @@ static int wanted(void) {
   static char paths[MAX_REQUESTS][MAXPATHLEN], buf[ARG_BYTES];
   static Launch launches[MAX_REQUESTS];
   int requests = configured(pw->pw_dir, user, paths);
+  int bg_auto = background_auto_enabled(pw->pw_dir, user);
+  pid_t frontmost = bg_auto ? read_frontmost_pid(pw->pw_dir, user) : 0;
   char log[PROC_PIDPATHINFO_MAXSIZE];
   snprintf(log, sizeof log, "%s/Library/Application Support/notproton/notproton.log", pw->pw_dir);
   int capacity = proc_listallpids(NULL, 0);
@@ -540,7 +588,7 @@ static int wanted(void) {
     asks[i] = entry->legacy_asked;
     for (int j = 0; j < requests; j++) if (!strcmp(paths[j], entry->executable)) asks[i] = 1;
   }
-  int want = 0;
+  int want_fg = 0, any_active = 0;
   for (int i = 0; i < MAX_TRACKED; i++) {
     Tracked *entry = &tracked[i];
     if (!asks[i]) continue;
@@ -549,18 +597,24 @@ static int wanted(void) {
     for (int j = 0; j < MAX_TRACKED; j++) {
       if (i != j && asks[j] && descendant(tracked[j].pid, entry->pid, processes, count)) entry->superseded = 1;
     }
-    if (!entry->superseded) want = 1;
+    if (!entry->superseded) {
+      any_active = 1;
+      if (!bg_auto || !pid_is_backgrounded(entry->pid, frontmost, processes, count)) want_fg = 1;
+    }
   }
   free(processes);
-  return want;
+  if (want_fg) return 1;
+  return any_active ? 2 : 0;
 }
+
+static int wanted(void) { return wanted_state() == 1; }
 
 static void stop(int sig) { (void)sig; quit = 1; }
 
 // What the app compares to tell an installed helper from the one it carries. Two builds of the
 // same source are signed at different times and differ byte for byte, so the bytes cannot say;
 // raise this when the helper's code changes.
-#define VERSION 3
+#define VERSION 4
 #define LABEL "io.github.macgamefix.fans"
 static const char *PLIST =
   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -690,15 +744,31 @@ int main(int argc, char **argv) {
   // recorded partial/complete takeover, then discovers the real game PIDs again.
   if (access(MARK, F_OK) == 0) (void)set_auto();
   say("started; fans %d; 10-second ramp; actual executable tracking", fans());
-  double next_scan = 0, next_retry = 0, next_restore = 0;
-  int want = 0;
+  double next_scan = 0, next_retry = 0, next_restore = 0, bg_since = 0;
+  int state = 0, want = 0;
   while (!quit) {
     double now = monotime();
-    if (now >= next_scan) { want = wanted(); next_scan = now + 1; }
+    if (now >= next_scan) {
+      state = wanted_state();
+      if (state == 1) {
+        bg_since = 0;
+        want = 1;
+      } else if (state == 2) {
+        // Grace period (5 s) before easing fans when a game moves to background
+        // so brief Cmd+Tab or Spotlight flashes do not cycle the fans.
+        if (bg_since == 0) bg_since = now;
+        want = (ramp.active && now - bg_since < 5.0) ? 1 : 0;
+      } else {
+        bg_since = 0;
+        want = 0;
+      }
+      next_scan = now + 1;
+    }
     if (!want) {
       if ((ramp.active || access(MARK, F_OK) == 0) && now >= next_restore) {
         int ok = set_auto();
-        say("no requested game executable remains: automatic %s", ok ? "on" : "restore failed; retrying");
+        say(state == 2 ? "game in background: automatic %s" : "no requested game executable remains: automatic %s",
+            ok ? "on" : "restore failed; retrying");
         next_restore = now + 2;
       }
       next_retry = 0;

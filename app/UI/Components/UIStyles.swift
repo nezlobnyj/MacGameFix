@@ -48,6 +48,123 @@ extension View {
         frame(width: window.width > 0 ? min(820, max(520, window.width - 40)) : 820,
               height: window.height > 0 ? min(860, max(400, window.height - 40)) : 860)
     }
+
+    /// Caps a SwiftUI `Table`'s vertical height to its header plus populated
+    /// rows so empty alternating stripes never fill space below the last row,
+    /// while still scrolling whenever rows exceed the available window height.
+    /// Also hides the horizontal scroll indicator to avoid macOS's legacy
+    /// horizontal `NSScroller` vertical-knob rendering glitch.
+    func fitTableToContent(rowCount: Int) -> some View {
+        modifier(FitTableToContentModifier(rowCount: rowCount))
+    }
+}
+
+private struct FitTableToContentModifier: ViewModifier {
+    let rowCount: Int
+    @State private var maxHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .scrollIndicators(.never, axes: .horizontal)
+            .background(TableHeightObserver(rowCount: rowCount) { maxHeight = $0 })
+            .frame(maxHeight: maxHeight)
+    }
+}
+
+private struct TableHeightObserver: NSViewRepresentable {
+    let rowCount: Int
+    var onHeight: (CGFloat) -> Void
+
+    @MainActor
+    final class Coordinator {
+        var lastHeight: CGFloat = -1
+        weak var tableView: NSTableView?
+        var observers: [NSObjectProtocol] = []
+        var onHeight: (CGFloat) -> Void
+
+        init(onHeight: @escaping (CGFloat) -> Void) { self.onHeight = onHeight }
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+        func attach(from host: NSView) {
+            if let tv = tableView, tv.window != nil {
+                update()
+                return
+            }
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers.removeAll()
+            tableView = nil
+
+            var cur: NSView? = host.superview
+            while let ancestor = cur {
+                if let sv = matchingScrollView(in: ancestor, for: host),
+                   let tv = sv.documentView as? NSTableView {
+                    tableView = tv
+                    sv.postsFrameChangedNotifications = true
+                    tv.postsFrameChangedNotifications = true
+                    observers.append(NotificationCenter.default.addObserver(
+                        forName: NSView.frameDidChangeNotification, object: tv, queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.update() }
+                    })
+                    observers.append(NotificationCenter.default.addObserver(
+                        forName: NSView.frameDidChangeNotification, object: sv, queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.update() }
+                    })
+                    update()
+                    return
+                }
+                cur = ancestor.superview
+            }
+        }
+
+        private func matchingScrollView(in root: NSView, for host: NSView) -> NSScrollView? {
+            let hostRect = host.convert(host.bounds, to: root)
+            var fallback: NSScrollView?
+            func search(_ view: NSView) -> NSScrollView? {
+                if let sv = view as? NSScrollView, sv.documentView is NSTableView, !sv.isHiddenOrHasHiddenAncestor {
+                    let svRect = sv.convert(sv.bounds, to: root)
+                    if !hostRect.isEmpty && svRect.intersects(hostRect) { return sv }
+                    if fallback == nil { fallback = sv }
+                }
+                for sub in view.subviews {
+                    if let found = search(sub) { return found }
+                }
+                return nil
+            }
+            return search(root) ?? fallback
+        }
+
+        func update() {
+            guard let tv = tableView else { return }
+            let header = tv.headerView?.frame.height ?? 28
+            let count = tv.numberOfRows
+            // Inset SwiftUI Tables add a 10 pt bottom margin below the last row
+            // (and 15 pt when empty); include it so no vertical scrollbar appears
+            // when all rows fit.
+            let contentHeight: CGFloat = count > 0 ? tv.rect(ofRow: count - 1).maxY + 10 : 15
+            let target = ceil(header + contentHeight)
+            if abs(target - lastHeight) > 0.5 {
+                lastHeight = target
+                DispatchQueue.main.async { [weak self] in
+                    self?.onHeight(target)
+                }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onHeight: onHeight) }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { context.coordinator.attach(from: view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onHeight = onHeight
+        DispatchQueue.main.async { context.coordinator.attach(from: nsView) }
+    }
 }
 
 /// A game's cover, from Steam's own cache on this Mac (appcache/librarycache:
@@ -120,24 +237,45 @@ struct GameListIcon: View {
     }
 }
 
-/// A game's cover at a height, or a gamepad where Steam keeps none.
+/// A game's cover at a height (Steam cover, else CrossOver shortcut icon, else gamepad).
 struct PadCover: View {
     let appid: String
     let height: CGFloat
+    var iconURL: URL? = nil
 
     var body: some View {
         Group {
             if let image = PadCovers.shared.image(appid) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                    .frame(width: height * 2 / 3, height: height)
+                    .clipShape(RoundedRectangle(cornerRadius: height / 15))
+            } else if let icon = PadCovers.shared.shortcutIcon(at: iconURL) {
+                Image(nsImage: icon).resizable().scaledToFit()
+                    .frame(width: height * 0.72, height: height * 0.72)
             } else {
                 ZStack {
                     Rectangle().fill(.quaternary)
                     Image(systemName: "gamecontroller").foregroundStyle(.secondary)
                 }
+                .frame(width: height * 2 / 3, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: height / 15))
             }
         }
-        .frame(width: height * 2 / 3, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: height / 15))
+    }
+}
+
+/// Compact pill badge used in the unified Games list and status headers.
+struct FeaturePill: View {
+    let text: String
+    var color: Color = .accentColor
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12), in: Capsule())
     }
 }
 
@@ -183,7 +321,9 @@ struct GameSelectionSheet<Row: Identifiable, FooterLeading: View>: View {
     let rows: [Row]
     let rowTitle: (Row) -> String
     let rowDetail: (Row) -> String
+    var rowNote: (Row) -> String? = { _ in nil }
     let isChecked: (Row) -> Bool
+    var isRowDisabled: (Row) -> Bool = { _ in false }
     let setChecked: (Row, Bool) -> Void
     @Binding var search: String
     let emptyMessage: String
@@ -211,9 +351,13 @@ struct GameSelectionSheet<Row: Identifiable, FooterLeading: View>: View {
                             Text(rowTitle(row))
                             Text(rowDetail(row)).font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle).help(rowDetail(row))
+                            if let note = rowNote(row) {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .toggleStyle(.checkbox)
+                    .disabled(isRowDisabled(row))
                     .padding(.vertical, 3)
                 }
             }

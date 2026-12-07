@@ -93,6 +93,8 @@ if [ "$SIGN_ID" != - ]; then
   [ -n "$SIGN_TEAM" ] || { echo "error: '$SIGN_ID' is not a valid Developer ID Application identity in the keychain" >&2; exit 1; }
 fi
 
+/usr/bin/python3 "$HERE/build-fsr4.py"
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
@@ -259,6 +261,17 @@ if [ "$SIGN_ID" != - ]; then
   sign_helper "$RES/fans/io.github.macgamefix.fans" io.github.macgamefix.fans
 fi
 
+echo "==> background game limiter"
+mkdir -p "$RES/bglimit"
+for arch in x86_64 arm64; do
+  clang -O2 -Wall -Wextra -arch "$arch" -mmacosx-version-min=14.0 -dynamiclib \
+    -install_name "@rpath/libmgf-bglimit.dylib" \
+    "$HERE/bglimit/mgf-bglimit.m" -lobjc -o "$STAGE/libmgf-bglimit-$arch.dylib"
+done
+lipo -create "$STAGE/libmgf-bglimit-x86_64.dylib" "$STAGE/libmgf-bglimit-arm64.dylib" \
+  -output "$RES/bglimit/libmgf-bglimit.dylib"
+sign_helper "$RES/bglimit/libmgf-bglimit.dylib" io.github.macgamefix.bglimit
+
 echo "==> Info.plist"
 if [ -n "$UPDATES_BASE" ] && [ -n "$UPDATES_SECRET" ]; then
   echo "    a newer MacGameFix is asked of $UPDATES_BASE"
@@ -283,6 +296,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSUIElement</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 </dict></plist>
 PLIST
@@ -301,6 +315,9 @@ elif [ -f "$HERE/AppIcon.icns" ]; then
 else
   echo "    note: app/AppIcon.icns is missing, so this build has no icon"
 fi
+for f in "$HERE"/MenuBarIcon*.png; do
+  [ -f "$f" ] && cp "$f" "$RES/$(basename "$f")"
+done
 
 # The app is GPL-3.0-or-later, and the licence travels with it.
 cp "$ROOT/LICENSE" "$RES/LICENSE"

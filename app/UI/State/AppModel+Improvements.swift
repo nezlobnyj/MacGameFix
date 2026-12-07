@@ -30,6 +30,9 @@ extension Model {
                 self.gameModeLine = ""
                 self.logEvent("Game Mode integration disabled.")
             }
+            self.backgroundLimitLine = await Task.detached {
+                BackgroundLimit.applyFromSettings()
+            }.value
             AWDL.refresh()
         }
     }
@@ -64,7 +67,11 @@ extension Model {
         busy = true
         logEvent("Fans: \(on ? "installing" : "removing") helper…")
         Task {
-            let error = await Task.detached { Fans.change(install: on) }.value
+            let bgAuto = settings.fansBackgroundAuto
+            let error = await Task.detached {
+                if on { Fans.setBackgroundAuto(bgAuto) }
+                return Fans.change(install: on)
+            }.value
             fansError = error == "Cancelled." ? "" : (error ?? "")
             if let error {
                 logEvent(error == "Cancelled." ? "Fans: \(on ? "install" : "remove") cancelled." : "Fans \(on ? "install" : "remove") failed: \(error)")
@@ -76,9 +83,561 @@ extension Model {
         }
     }
 
+    func setFansBackgroundAuto(_ on: Bool) {
+        mutateSettings({ $0.fansBackgroundAuto = on }) {
+            await Task.detached { Fans.setBackgroundAuto(on) }.value
+            self.logEvent("Fans background ease-off \(on ? "enabled" : "disabled").")
+        }
+    }
+
+    func setBackgroundLimit(_ on: Bool) {
+        mutateSettings({ $0.backgroundLimit = on }) {
+            let line = await Task.detached {
+                BackgroundLimit.applyFromSettings()
+            }.value
+            if self.settings.gameMode { _ = await GameMode.keepAsync(ifEnabled: true) }
+            self.backgroundLimitLine = line
+            let suffix = line.isEmpty ? "" : " (\(line))"
+            self.logEvent("Background game throttling \(on ? "enabled" : "disabled")\(suffix).")
+        }
+    }
+
+    func setBackgroundLimitFPS(_ fps: Int) {
+        mutateSettings({ $0.backgroundLimitFPS = fps }) {
+            let line = await Task.detached {
+                BackgroundLimit.applyFromSettings()
+            }.value
+            self.backgroundLimitLine = line
+            self.logEvent("Background game FPS limit set to \(fps) FPS.")
+        }
+    }
+
+    func setBackgroundLimitECores(_ on: Bool) {
+        mutateSettings({ $0.backgroundLimitECores = on }) {
+            let err: String? = await Task.detached {
+                do {
+                    try BackgroundLimit.writeConfigFromSettings()
+                    return nil
+                } catch {
+                    return "Could not update background-limit.conf: \(error.localizedDescription)"
+                }
+            }.value
+            if let err {
+                self.backgroundLimitLine = err
+                self.logEvent("Background E-core CPU throttling update failed: \(err)")
+            } else {
+                if self.backgroundLimitLine.hasPrefix("Could not") {
+                    self.backgroundLimitLine = ""
+                }
+                self.logEvent("Background E-core CPU throttling \(on ? "enabled" : "disabled").")
+            }
+        }
+    }
+
+    func refreshBackgroundLimit() {
+        mutateSettings({ _ in }) {
+            let line = await Task.detached {
+                BackgroundLimit.applyFromSettings()
+            }.value
+            if BackgroundLimit.effectiveEnabled(requested: self.settings.backgroundLimit, gameMode: self.settings.gameMode) && self.settings.gameMode {
+                _ = await GameMode.keepAsync(ifEnabled: true)
+            }
+            self.backgroundLimitLine = line
+        }
+    }
+
+    func setFSR4(_ on: Bool) {
+        mutateSettings({ $0.fsr4 = on }) {
+            await self.applyCurrentFSR4(logPrefix: "FSR 4 \(on ? "enabled" : "disabled")")
+        }
+    }
+
+    func setFSR4Profile(_ profile: String) {
+        mutateSettings({ $0.fsr4Profile = profile }) {
+            await self.applyCurrentFSR4(logPrefix: "FSR 4 profile set to \(profile)")
+        }
+    }
+
+    func setFSR4Sharpness(_ sharpness: Double, commit: Bool) {
+        let clamped = (min(max(sharpness, 0.0), 1.0) * 100).rounded() / 100
+        settings.fsr4Sharpness = clamped
+        guard commit else { return }
+        mutateSettings({ $0.fsr4Sharpness = clamped }) {
+            let s = self.settings
+            let err: String? = await Task.detached {
+                guard let root = FSR4.resolvedRoot(configured: s.fsr4Root) else { return nil }
+                do {
+                    let profile = FSR4.effectiveProfile(s.fsr4Profile, root: root)
+                    try FSR4.writePanelConfig(root: root, profile: profile, sharpness: clamped, rcas: s.fsr4RCAS)
+                    return nil
+                } catch {
+                    return "panel.conf: \(error.localizedDescription)"
+                }
+            }.value
+            if let err {
+                self.fsr4Error = err
+                self.logEvent("FSR 4 sharpness update failed: \(err)")
+            } else {
+                let msg = String(format: "FSR 4 sharpness set to %.2f.", clamped)
+                self.logEvent(msg)
+                FSR4.appendLog(msg)
+            }
+        }
+    }
+
+    func setFSR4RCAS(_ on: Bool) {
+        mutateSettings({ $0.fsr4RCAS = on }) {
+            let s = self.settings
+            let err: String? = await Task.detached {
+                guard let root = FSR4.resolvedRoot(configured: s.fsr4Root) else { return nil }
+                do {
+                    let profile = FSR4.effectiveProfile(s.fsr4Profile, root: root)
+                    try FSR4.writePanelConfig(root: root, profile: profile, sharpness: s.fsr4Sharpness, rcas: on)
+                    return nil
+                } catch {
+                    return "panel.conf: \(error.localizedDescription)"
+                }
+            }.value
+            if let err {
+                self.fsr4Error = err
+                let msg = "FSR 4 RCAS update failed: \(err)"
+                self.logEvent(msg)
+                FSR4.appendLog(msg)
+            } else {
+                let msg = "FSR 4 RCAS sharpening \(on ? "enabled" : "disabled")."
+                self.logEvent(msg)
+                FSR4.appendLog(msg)
+            }
+        }
+    }
+
+    func refreshFSR4Capabilities() {
+        let configuredRoot = settings.fsr4Root
+        fsr4CapabilitiesGeneration &+= 1
+        let gen = fsr4CapabilitiesGeneration
+        Task {
+            let caps: (root: URL?, assessment: FSR4.RuntimeAssessment, anr: Bool, profiles: [FSR4.Profile]) = await Task.detached(priority: .utility) {
+                let root = FSR4.resolvedRoot(configured: configuredRoot)
+                let assessment = FSR4.assessRuntime(root: root)
+                let anr = root.flatMap { FSR4.anrRuntime(root: $0) } != nil
+                let profiles = FSR4.availableProfiles(root: root)
+                return (root, assessment, anr, profiles)
+            }.value
+            guard gen == fsr4CapabilitiesGeneration, settings.fsr4Root == configuredRoot else { return }
+            if fsr4ResolvedRoot != caps.root { fsr4ResolvedRoot = caps.root }
+            if fsr4RuntimeReady != caps.assessment.ready { fsr4RuntimeReady = caps.assessment.ready }
+            if fsr4BuildInfo != caps.assessment.buildStamp { fsr4BuildInfo = caps.assessment.buildStamp }
+            if fsr4ANRAvailable != caps.anr { fsr4ANRAvailable = caps.anr }
+            if fsr4AvailableProfiles != caps.profiles { fsr4AvailableProfiles = caps.profiles }
+            if let err = caps.assessment.error, fsr4Error.isEmpty {
+                fsr4Error = err
+            }
+        }
+    }
+
+    func chooseFSR4Root() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose your local fsr4-native-macos folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.canonicalPath
+        guard let candidate = FSR4.resolvedRoot(configured: path) else {
+            fsr4Error = "Selected folder is not a valid fsr4-native-macos checkout or runtime: \(path)"
+            return
+        }
+        if !FSR4.runtimeReady(root: candidate) && (settings.fsr4 || FSR4.hasManagedBottles()) {
+            fsr4Error = "Hook is not built in \(candidate.path). Disable FSR 4 first (or build the hook there) before switching away from an active runtime."
+            return
+        }
+        mutateSettings({ $0.fsr4Root = candidate.path }) {
+            await self.applyCurrentFSR4(logPrefix: "FSR 4 source folder set to \(candidate.path)")
+        }
+    }
+
+    func saveFSR4Bottles(_ entries: [FSR4.BottleEntry], replacing snapshot: Data) async throws -> (result: FSR4.ApplyResult, snapshot: Data) {
+        var saveError: Error?
+        var outcome: (result: FSR4.ApplyResult, snapshot: Data)?
+        let task = mutateSettings({ _ in }) {
+            let s = self.settings
+            do {
+                let saved = try await Task.detached(priority: .utility) {
+                    try FSR4.saveAndApplyBottleEntries(
+                        entries,
+                        replacing: snapshot,
+                        enabled: s.fsr4,
+                        configuredRoot: s.fsr4Root,
+                        profile: s.fsr4Profile,
+                        sharpness: s.fsr4Sharpness,
+                        rcas: s.fsr4RCAS
+                    )
+                }.value
+                self.fsr4Line = saved.result.summary
+                self.fsr4Error = saved.result.errorText
+                let summary = saved.result.summary.isEmpty ? "saved" : saved.result.summary
+                self.logEvent("FSR 4 bottles updated (\(summary)).")
+                if !saved.result.errors.isEmpty {
+                    self.logEvent("FSR 4 bottle apply error: \(saved.result.errorText)")
+                }
+                self.refreshFSR4LiveStatus()
+                outcome = saved
+            } catch {
+                saveError = error
+            }
+        }
+        await task.value
+        if let saveError { throw saveError }
+        guard let outcome else {
+            let msg = (settingsError?.isEmpty == false ? settingsError : nil)
+                ?? "Settings transaction failed before saving FSR 4 bottles."
+            throw FSR4.Failure(message: msg)
+        }
+        return outcome
+    }
+
+    func buildFSR4Hook() {
+        guard !busy, let root = FSR4.resolvedRoot(configured: settings.fsr4Root) else { return }
+        busy = true
+        fsr4Error = ""
+        logEvent("FSR 4: building libfsr4hook.dylib in \(root.path)…")
+        Task {
+            let err = await Task.detached { FSR4.buildHook(root: root) }.value
+            busy = false
+            if let err {
+                fsr4Error = err
+                logEvent("FSR 4 build failed: \(err)")
+            } else {
+                fsr4Error = ""
+                logEvent("FSR 4: hook built and ready.")
+                refreshFSR4()
+            }
+        }
+    }
+
+    /// Serialized through `mutateSettings` so an older refresh can never
+    /// overwrite a newer enable/disable/profile/bottle change.
+    func refreshFSR4() {
+        mutateSettings({ _ in }) {
+            await self.applyCurrentFSR4(logPrefix: nil)
+        }
+    }
+
+    private func applyCurrentFSR4(logPrefix: String?) async {
+        let s = settings
+        let result = await Task.detached {
+            FSR4.apply(enabled: s.fsr4, configuredRoot: s.fsr4Root, profile: s.fsr4Profile,
+                       sharpness: s.fsr4Sharpness, rcas: s.fsr4RCAS)
+        }.value
+        fsr4Line = result.summary
+        fsr4Error = result.errorText
+        if let logPrefix {
+            let suffix = result.summary.isEmpty ? "" : " (\(result.summary))"
+            let msg = "\(logPrefix)\(suffix)."
+            logEvent(msg)
+            FSR4.appendLog(msg)
+        }
+        if !result.errors.isEmpty {
+            logEvent("FSR 4 error: \(result.errorText)")
+        }
+        refreshFSR4Capabilities()
+        refreshFSR4LiveStatus()
+    }
+
+    func refreshFSR4LiveStatus() {
+        let configuredRoot = settings.fsr4Root
+        fsr4PollGeneration &+= 1
+        let gen = fsr4PollGeneration
+        Task {
+            let snapshot: (sr: FSR4.LiveStatus?, fg: FSR4.FGStatus?, hookLine: String) = await Task.detached {
+                let root = FSR4.resolvedRoot(configured: configuredRoot)
+                let rt = FSR4.runtimeStatus(root: root)
+                let hookLine = FSR4.recentHookSummary(root: root)
+                return (rt.sr, rt.fg, hookLine)
+            }.value
+            guard gen == fsr4PollGeneration, settings.fsr4Root == configuredRoot else { return }
+
+            if let sr = snapshot.sr {
+                var line = sr.summary
+                if let fg = snapshot.fg, fg.pid == sr.pid, abs(fg.timestamp - sr.timestamp) <= 120, !fg.summary.isEmpty {
+                    line += " • \(fg.summary)"
+                }
+                if fsr4LiveLine != line { fsr4LiveLine = line }
+                let liveActive = sr.isLive && sr.active
+                if fsr4LiveActive != liveActive { fsr4LiveActive = liveActive }
+                if fsr4LiveProcessAlive != sr.processAlive { fsr4LiveProcessAlive = sr.processAlive }
+
+                // Log lifecycle transitions cleanly. Never claim an observed PID exited
+                // unless `kill(observedPID, 0)` actually confirms it is no longer running.
+                if sr.processAlive {
+                    if sr.pid != fsr4ObservedPID {
+                        if fsr4ObservedPID > 0 {
+                            let oldAlive = (kill(fsr4ObservedPID, 0) == 0 || errno == EPERM)
+                            let transitionMsg = oldAlive
+                                ? "FSR 4 telemetry switched from PID \(fsr4ObservedPID) (still running) to PID \(sr.pid)."
+                                : "FSR 4 session ended (PID \(fsr4ObservedPID)): \(fsr4ObservedReplaced)/\(fsr4ObservedEncodes) frames replaced."
+                            logEvent(transitionMsg)
+                            FSR4.appendLog(transitionMsg)
+                        }
+                        fsr4ObservedPID = sr.pid
+                        fsr4ObservedActive = false
+                        fsr4ObservedReplaced = sr.replaced
+                        fsr4ObservedEncodes = sr.encodes
+                        let initMsg = "FSR 4 initialized in PID \(sr.pid) (profile=\(sr.profile.isEmpty ? "default" : sr.profile))."
+                        logEvent(initMsg)
+                        FSR4.appendLog(initMsg)
+                    } else {
+                        fsr4ObservedReplaced = sr.replaced
+                        fsr4ObservedEncodes = sr.encodes
+                    }
+                    if sr.isLive && sr.active && !fsr4ObservedActive {
+                        fsr4ObservedActive = true
+                        let runMsg = "FSR 4 active in PID \(sr.pid): \(sr.summary)"
+                        logEvent(runMsg)
+                        FSR4.appendLog(runMsg)
+                    }
+                } else if fsr4ObservedPID > 0 {
+                    let observedStillAlive = (kill(fsr4ObservedPID, 0) == 0 || errno == EPERM)
+                    if !observedStillAlive {
+                        let finalReplaced = (sr.pid == fsr4ObservedPID) ? sr.replaced : fsr4ObservedReplaced
+                        let finalEncodes = (sr.pid == fsr4ObservedPID) ? sr.encodes : fsr4ObservedEncodes
+                        let ended = "FSR 4 session ended (PID \(fsr4ObservedPID)): \(finalReplaced)/\(finalEncodes) frames replaced."
+                        logEvent(ended)
+                        FSR4.appendLog(ended)
+                        fsr4ObservedPID = 0
+                        fsr4ObservedActive = false
+                        fsr4ObservedReplaced = 0
+                        fsr4ObservedEncodes = 0
+                    }
+                }
+            } else {
+                if !fsr4LiveLine.isEmpty { fsr4LiveLine = "" }
+                if fsr4LiveActive { fsr4LiveActive = false }
+                if fsr4LiveProcessAlive { fsr4LiveProcessAlive = false }
+                if fsr4ObservedPID > 0 {
+                    let pidStillAlive = (kill(fsr4ObservedPID, 0) == 0 || errno == EPERM)
+                    if !pidStillAlive {
+                        let ended = "FSR 4 session ended (PID \(fsr4ObservedPID)): \(fsr4ObservedReplaced)/\(fsr4ObservedEncodes) frames replaced."
+                        logEvent(ended)
+                        FSR4.appendLog(ended)
+                        fsr4ObservedPID = 0
+                        fsr4ObservedActive = false
+                        fsr4ObservedReplaced = 0
+                        fsr4ObservedEncodes = 0
+                    }
+                }
+            }
+            if fsr4HookLine != snapshot.hookLine { fsr4HookLine = snapshot.hookLine }
+        }
+    }
+
+    func openFSR4HookLog() {
+        guard let root = FSR4.resolvedRoot(configured: settings.fsr4Root) else { return }
+        let url = FSR4.hookLogFile(root: root)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: url.deletingLastPathComponent().path)
+        }
+    }
+
+    func openFSR4ActivityLog() {
+        let url = FSR4.activityLogFile
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            try? FileManager.default.createDirectory(at: FSR4.supportDir, withIntermediateDirectories: true)
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: FSR4.supportDir.path)
+        }
+    }
+
+    // MARK: - Unified Per-Game Inspector State & Toggles
+
+    func refreshPerGameStates() {
+        perGameGeneration &+= 1
+        let gen = perGameGeneration
+        let previous = perGame
+        Task {
+            let outcome: (snap: PerGameSnapshot, error: String?) = await Task.detached(priority: .utility) {
+                var next = previous
+                var readErrors: [String] = []
+                do {
+                    let gmExcluded = try GameMode.excludedGames(in: GameMode.exclusionData())
+                    next.gameModeExcludedIDs = Set(gmExcluded.map(\.id))
+                    next.gameModeBlockedNames = GameMode.blockedExecutableNames(exclusions: gmExcluded)
+                } catch {
+                    readErrors.append("Game Mode exclusions: \(error.localizedDescription)")
+                }
+
+                do {
+                    let bgExcluded = try BackgroundLimit.excludedGames(in: BackgroundLimit.exclusionData())
+                    next.bgExcludedIDs = Set(bgExcluded.map(\.id))
+                } catch {
+                    readErrors.append("Background exclusions: \(error.localizedDescription)")
+                }
+
+                do {
+                    next.fanSelectedPaths = try Fans.executablePaths(in: Fans.selectionText())
+                } catch {
+                    readErrors.append("Fan selections: \(error.localizedDescription)")
+                }
+
+                do {
+                    let fsr4Saved = try FSR4.bottleEntries(in: FSR4.bottleEntriesData())
+                    next.fsr4Bottles = Dictionary(
+                        fsr4Saved.map { (URL(fileURLWithPath: $0.path).canonicalPath, $0) },
+                        uniquingKeysWith: { a, _ in a }
+                    )
+                } catch {
+                    readErrors.append("FSR 4 bottles: \(error.localizedDescription)")
+                }
+
+                next.crossOverLibraries = Set(Libraries.bottleLibraries().map(\.canonicalPath))
+                next.notProtonAvailable = BackgroundLimit.notProtonAvailable
+                return (next, readErrors.isEmpty ? nil : readErrors.joined(separator: " "))
+            }.value
+            guard gen == self.perGameGeneration else { return }
+            if self.perGame != outcome.snap { self.perGame = outcome.snap }
+            if let err = outcome.error {
+                self.perGameError = err
+                self.perGameErrorGameID = nil
+            } else if self.perGameErrorGameID == nil {
+                self.perGameError = ""
+            }
+        }
+    }
+
+    func setGameModeIncluded(_ included: Bool, for entry: LibraryEntry) {
+        perGameError = ""
+        perGameErrorGameID = entry.id
+        let target = GameMode.ExcludedGame(entry)
+        mutateSettings({ _ in }) {
+            let err: String? = await Task.detached(priority: .utility) {
+                do {
+                    try GameMode.setExcluded(target, excluded: !included)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            if let err {
+                self.perGameError = err
+                self.perGameErrorGameID = entry.id
+            } else {
+                _ = await GameMode.keepAsync(ifEnabled: true)
+                self.logEvent("Game Mode \(included ? "included" : "excluded") for \(entry.profile.name).")
+            }
+            self.refreshPerGameStates()
+            self.refreshBackgroundLimit()
+        }
+    }
+
+    func setBackgroundLimitIncluded(_ included: Bool, for entry: LibraryEntry) {
+        perGameError = ""
+        perGameErrorGameID = entry.id
+        let target = BackgroundLimit.ExcludedGame(entry)
+        mutateSettings({ _ in }) {
+            let err: String? = await Task.detached(priority: .utility) {
+                do {
+                    try BackgroundLimit.setExcluded(target, excluded: !included)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            if let err {
+                self.perGameError = err
+                self.perGameErrorGameID = entry.id
+            } else {
+                self.logEvent("Background throttling \(included ? "enabled" : "excluded") for \(entry.profile.name).")
+            }
+            self.refreshPerGameStates()
+        }
+    }
+
+    func setFansOverride(_ enabled: Bool, for entry: LibraryEntry) {
+        guard let exe = entry.profile.executable, exe.pathExtension.lowercased() == "exe" else { return }
+        perGameError = ""
+        perGameErrorGameID = entry.id
+        let path = exe.canonicalPath
+        mutateSettings({ _ in }) {
+            let err: String? = await Task.detached(priority: .utility) {
+                do {
+                    try Fans.setSelected(path, selected: enabled)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            if let err {
+                self.perGameError = err
+                self.perGameErrorGameID = entry.id
+            } else {
+                self.logEvent("Fan override \(enabled ? "enabled" : "disabled") for \(entry.profile.name).")
+            }
+            self.refreshPerGameStates()
+        }
+    }
+
+    /// Field-level atomic bottle update serialized through `mutateSettings` and `InstallLock`
+    /// so rapid toggles of `enabled` vs `frameGen` never clobber each other with stale UI snapshots.
+    func setFSR4ForBottle(bottlePath: String, enabled: Bool? = nil, frameGen: FSR4.FrameGen? = nil, forGameID: String? = nil) {
+        if let forGameID {
+            perGameError = ""
+            perGameErrorGameID = forGameID
+        }
+        mutateSettings({ _ in }) {
+            let s = self.settings
+            do {
+                let result = try await Task.detached(priority: .utility) {
+                    try FSR4.updateSingleBottleAndApply(
+                        bottlePath: bottlePath,
+                        enabled: enabled,
+                        frameGen: frameGen,
+                        globalEnabled: s.fsr4,
+                        configuredRoot: s.fsr4Root,
+                        profile: s.fsr4Profile,
+                        sharpness: s.fsr4Sharpness,
+                        rcas: s.fsr4RCAS
+                    )
+                }.value
+                self.fsr4Line = result.summary
+                self.fsr4Error = result.errorText
+                if !result.errors.isEmpty {
+                    if let forGameID {
+                        self.perGameError = result.errorText
+                        self.perGameErrorGameID = forGameID
+                    }
+                    self.logEvent("FSR 4 bottle error: \(result.errorText)")
+                } else {
+                    let bottleName = URL(fileURLWithPath: bottlePath).lastPathComponent
+                    if let frameGen {
+                        self.logEvent("FSR 4 frame generation requested for \(bottleName): \(frameGen.label).")
+                    } else if let enabled {
+                        self.logEvent("FSR 4 \(enabled ? "enabled" : "disabled") for bottle \(bottleName).")
+                    }
+                }
+                self.refreshFSR4LiveStatus()
+            } catch {
+                self.fsr4Error = error.localizedDescription
+                if let forGameID {
+                    self.perGameError = error.localizedDescription
+                    self.perGameErrorGameID = forGameID
+                }
+                self.logEvent("FSR 4 bottle update failed: \(error.localizedDescription)")
+            }
+            self.refreshPerGameStates()
+        }
+    }
+
     func refreshFans() {
         fansState = Fans.state()
         fansLine = Fans.lastLine()
+        guard settingsReady, settingsError == nil else { return }
+        mutateSettings({ _ in }) {
+            let bgAuto = self.settings.fansBackgroundAuto
+            await Task.detached { Fans.setBackgroundAuto(bgAuto) }.value
+        }
     }
 
     func setShaderCache(_ on: Bool) {

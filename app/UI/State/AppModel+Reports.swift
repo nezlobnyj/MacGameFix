@@ -32,12 +32,15 @@ extension Model {
         }
     }
 
-    func fixReportHit(_ kind: FixReport.Kind) -> Hit? {
-        FixReport.target(selected, kind: kind)
+    func fixReportHit(_ kind: FixReport.Kind, for explicitHit: Hit? = nil) -> Hit? {
+        if let explicitHit {
+            return FixReport.target([explicitHit], kind: kind)
+        }
+        return FixReport.target(selected, kind: kind)
     }
 
-    func fixReport(_ kind: FixReport.Kind) {
-        guard !busy, let hit = fixReportHit(kind) else { return }
+    func fixReport(_ kind: FixReport.Kind, hit explicitHit: Hit? = nil) {
+        guard !busy, let hit = fixReportHit(kind, for: explicitHit) else { return }
         busy = true
         status = "Making \(hit.game.name)'s fix report…"
         let session = FixReport.session(log, game: hit.game.name, folder: hit.folder)

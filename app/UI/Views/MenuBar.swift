@@ -11,11 +11,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
-import GameController
+import SwiftUI
 
 @MainActor
-final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private var openingWindow = false
+final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    static weak var shared: MenuBarAgent?
+
+    private let showWindowOnLaunch: Bool
+    private let reviewOnLaunch: Bool
+    private var mainWindow: NSWindow?
     private var item: NSStatusItem?
     private var timer: Timer?
     private var batteryTimer: Timer?
@@ -27,14 +31,32 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let bundleFD: Int32 = open(Bundle.main.bundleURL.path, O_RDONLY | O_CLOEXEC)
     var onTerminateReplyForTesting: (() -> Void)?
 
+    init(showWindowOnLaunch: Bool = false, reviewOnLaunch: Bool = false) {
+        self.showWindowOnLaunch = showWindowOnLaunch
+        self.reviewOnLaunch = reviewOnLaunch
+        super.init()
+    }
+
+    /// Launches the single-process MacGameFix app. When `showWindow` is false
+    /// (`--agent` at login), stays `.accessory` with only the menu bar item until
+    /// the user opens the window; when true, opens the window as `.regular`.
+    static func runApp(showWindow: Bool, review: Bool) -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(showWindow ? .regular : .accessory)
+        let delegate = MenuBarAgent(showWindowOnLaunch: showWindow, reviewOnLaunch: review)
+        app.delegate = delegate
+        app.run()
+        exit(0)
+    }
+
     deinit {
         if bundleFD >= 0 { close(bundleFD) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Launch Services can override the pre-run policy during startup.
-        // Reassert it after launch so the background agent never owns a Dock icon.
-        NSApp.setActivationPolicy(.accessory)
+        Self.shared = self
+        NSApp.setActivationPolicy(showWindowOnLaunch ? .regular : .accessory)
+        installMainMenu()
         AppLifetime.listenForPeerQuit(processStartedAt: startedAt)
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -44,15 +66,9 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         source.resume()
         termSource = source
         AWDL.start()
+        BackgroundLimit.startFrontmostTracking()
         Notifier.start()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        menu.delegate = self
-        item.menu = menu
-        self.item = item
-        refreshIcon()
-        // The window says when the user has looked.
+
         DistributedNotificationCenter.default().addObserver(forName: Model.seenNotification, object: nil,
                                                             queue: .main) { _ in
             MainActor.assumeIsolated { self.refreshIcon() }
@@ -61,11 +77,110 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                             queue: .main) { _ in
             MainActor.assumeIsolated { self.batterySetting() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in
-            MainActor.assumeIsolated { self.look() }
+        DistributedNotificationCenter.default().addObserver(forName: AppLifetime.openWindowNotification, object: nil,
+                                                            queue: .main) { note in
+            let review = (note.userInfo?["review"] as? Bool) == true
+            MainActor.assumeIsolated { self.openWindow(review: review) }
         }
-        batterySetting()
-        look()
+
+        if LaunchAgent.enabled || !showWindowOnLaunch {
+            setMenuBarEnabled(true)
+        }
+        if showWindowOnLaunch {
+            openWindow(review: reviewOnLaunch)
+        }
+    }
+
+    func setMenuBarEnabled(_ on: Bool) {
+        if on {
+            guard item == nil else { return }
+            let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.delegate = self
+            statusItem.menu = menu
+            self.item = statusItem
+            refreshIcon()
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in
+                    MainActor.assumeIsolated { self.look() }
+                }
+            }
+            batterySetting()
+            look()
+        } else {
+            timer?.invalidate()
+            timer = nil
+            batteryTimer?.invalidate()
+            batteryTimer = nil
+            PadBattery.stop()
+            if let existing = item {
+                NSStatusBar.system.removeStatusItem(existing)
+                item = nil
+            }
+            if mainWindow == nil {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu(title: "MacGameFix")
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Hide MacGameFix", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(NSMenuItem(title: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: ""))
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit MacGameFix", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = editMenu
+
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowItem.submenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
+
+    @objc private func openSettingsFromMenu() {
+        openWindow()
+        NotificationCenter.default.post(name: .mgfOpenSettings, object: nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        mainWindow = nil
+        if item != nil {
+            // Keep running cleanly in the menu bar with 0 Dock icons.
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            NSApp.terminate(nil)
+        }
     }
 
     /// A pad's battery beside the raccoon, while the setting says so: on
@@ -76,12 +191,16 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             PadBattery.start { MainActor.assumeIsolated { self.refreshIcon() } }
             if batteryTimer == nil {
                 batteryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-                    MainActor.assumeIsolated { self.refreshIcon() }
+                    MainActor.assumeIsolated {
+                        PadBattery.refresh()
+                        self.refreshIcon()
+                    }
                 }
             }
         } else {
             batteryTimer?.invalidate()
             batteryTimer = nil
+            PadBattery.stop()
         }
         refreshIcon()
     }
@@ -125,6 +244,8 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = nil
         batteryTimer?.invalidate()
         batteryTimer = nil
+        PadBattery.stop()
+        BackgroundLimit.stopFrontmostTracking()
         guard waitingForWork else {
             stopListeningForTermination()
             return .terminateNow
@@ -136,7 +257,11 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateLater
     }
 
-    private var waitingForWork: Bool { looking || InstallLock.isHeldInProcess }
+    private var waitingForWork: Bool { looking || InstallLock.isHeldInProcess || WindowApp.busy }
+
+    func notifyWindowIdle() {
+        completePendingTerminationIfIdle()
+    }
 
     private func stopListeningForTermination() {
         termSource?.cancel()
@@ -207,6 +332,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(row)
             }
         }
+        if batteryTimer != nil { PadBattery.refresh() }
         let pads = batteryTimer == nil ? [] : PadBattery.readings()
         if !pads.isEmpty {
             menu.addItem(.separator())
@@ -295,36 +421,53 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return bundleURL
     }
 
-    /// The window is the app run plainly: a second process of this bundle,
-    /// unless one is already open. `review` opens it on the marked games that
-    /// need the user.
+    /// Opens or focuses the single in-process MacGameFix window and switches the
+    /// activation policy to `.regular` (one Dock icon, one Activity Monitor process).
     func openWindow(review: Bool = false) {
-        let me = ProcessInfo.processInfo.processIdentifier
-        if let open = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-            .first(where: { $0.processIdentifier != me && $0.activationPolicy == .regular }) {
-            open.activate()
+        NSApp.setActivationPolicy(.regular)
+        if let existing = mainWindow {
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if review {
+                NotificationCenter.default.post(name: .mgfOpenReview, object: nil)
+            }
             return
         }
-        guard !openingWindow else { return }
-        openingWindow = true
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        config.arguments = review ? ["--review"] : []
-        NSWorkspace.shared.openApplication(at: Self.resolveBundleURL(bundleFD: bundleFD), configuration: config) { [weak self] _, error in
-            Task { @MainActor in
-                self?.openingWindow = false
-                if let error { NSLog("Could not open MacGameFix: %@", error.localizedDescription) }
+        let host = NSHostingController(rootView: ContentView())
+        let window = NSWindow(contentViewController: host)
+        window.title = "MacGameFix"
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.setContentSize(NSSize(width: 1080, height: 760))
+        window.contentMinSize = NSSize(width: 900, height: 540)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        if !window.setFrameUsingName("MacGameFixMainWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("MacGameFixMainWindow")
+        mainWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if review {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .mgfOpenReview, object: nil)
             }
         }
     }
 }
 
-/// RaccoonBot's raccoon, kept from the app MacGameFix grew out of: the same
-/// shapes as its logo, in one colour for the menu bar. The mask is darkest, the
-/// head and ears lighter, the lower face lightest, and the eyes are cut out.
-/// A dot by the ear says there is something new to look at, and a gamepad
-/// beside it that the percentage after it is a controller's battery.
+/// Monochromatic template icon derived from AppIcon (app/MenuBarIcon*.png).
+/// A dot by the top-right corner says there is something new to look at, and a
+/// gamepad beside it that the percentage after it is a controller's battery.
 enum RaccoonIcon {
+    private static let baseImage: NSImage? = {
+        guard let image = Bundle.main.image(forResource: "MenuBarIcon") else { return nil }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        return image
+    }()
+
     static func image(dot: Bool, pad: Bool = false) -> NSImage {
         let raccoon = image(dot: dot)
         guard pad, let symbol = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: nil)?
@@ -359,127 +502,27 @@ enum RaccoonIcon {
     }
 
     private static func image(dot: Bool) -> NSImage {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            // The logo's shapes span x -78...78 and y -107...66, about its centre.
-            let scale: CGFloat = 17.6 / 173
-            ctx.translateBy(x: 9, y: 0.2 + 107 * scale)
-            ctx.scaleBy(x: scale, y: scale)
-            draw(ctx, dot: dot)
+        let base = baseImage
+            ?? NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: nil)
+            ?? NSImage(size: NSSize(width: 18, height: 18))
+        guard dot else { return base }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            base.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
+            if let ctx = NSGraphicsContext.current?.cgContext {
+                ctx.setBlendMode(.destinationOut)
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: 12.2, y: 12.2, width: 5.6, height: 5.6))
+                ctx.setBlendMode(.normal)
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: 13.2, y: 13.2, width: 3.6, height: 3.6))
+            }
             return true
         }
         image.isTemplate = true
         return image
     }
-
-    private static func draw(_ ctx: CGContext, dot: Bool) {
-        func shape(_ build: (CGMutablePath) -> Void) -> CGPath {
-            let p = CGMutablePath()
-            build(p)
-            p.closeSubpath()
-            return p
-        }
-        func mirrored(_ p: CGPath) -> CGPath {
-            var flip = CGAffineTransform(scaleX: -1, y: 1)
-            return p.copy(using: &flip) ?? p
-        }
-        func fill(_ p: CGPath, _ alpha: CGFloat) {
-            ctx.setBlendMode(.normal)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
-            ctx.addPath(p)
-            ctx.fillPath()
-        }
-        func cut(_ p: CGPath, _ amount: CGFloat = 1) {
-            ctx.setBlendMode(.destinationOut)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(amount).cgColor)
-            ctx.addPath(p)
-            ctx.fillPath()
-        }
-        func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> CGPath {
-            CGPath(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r), transform: nil)
-        }
-        let ear = shape { $0.move(to: CGPoint(x: -78, y: -52)); $0.addLine(to: CGPoint(x: -58, y: -96))
-                          $0.addLine(to: CGPoint(x: -26, y: -66)) }
-        let innerEar = shape { $0.move(to: CGPoint(x: -70, y: -58)); $0.addLine(to: CGPoint(x: -57, y: -86))
-                               $0.addLine(to: CGPoint(x: -37, y: -68)) }
-        let face = shape {
-            $0.move(to: CGPoint(x: 0, y: -78))
-            $0.addCurve(to: CGPoint(x: 78, y: -8), control1: CGPoint(x: 52, y: -78), control2: CGPoint(x: 78, y: -44))
-            $0.addCurve(to: CGPoint(x: 0, y: 66), control1: CGPoint(x: 78, y: 40), control2: CGPoint(x: 44, y: 66))
-            $0.addCurve(to: CGPoint(x: -78, y: -8), control1: CGPoint(x: -44, y: 66), control2: CGPoint(x: -78, y: 40))
-            $0.addCurve(to: CGPoint(x: 0, y: -78), control1: CGPoint(x: -78, y: -44), control2: CGPoint(x: -52, y: -78))
-        }
-        let top = shape {
-            $0.move(to: CGPoint(x: 0, y: -78))
-            $0.addCurve(to: CGPoint(x: 78, y: -8), control1: CGPoint(x: 52, y: -78), control2: CGPoint(x: 78, y: -44))
-            $0.addLine(to: CGPoint(x: -78, y: -8))
-            $0.addCurve(to: CGPoint(x: 0, y: -78), control1: CGPoint(x: -78, y: -44), control2: CGPoint(x: -52, y: -78))
-        }
-        let mask = shape {
-            $0.move(to: CGPoint(x: -78, y: -8))
-            $0.addCurve(to: CGPoint(x: -30, y: -16), control1: CGPoint(x: -70, y: -30), control2: CGPoint(x: -44, y: -34))
-            $0.addCurve(to: CGPoint(x: -52, y: 8), control1: CGPoint(x: -22, y: -4), control2: CGPoint(x: -34, y: 8))
-            $0.addCurve(to: CGPoint(x: -78, y: -8), control1: CGPoint(x: -68, y: 8), control2: CGPoint(x: -76, y: 2))
-        }
-
-        fill(face, 0.35)
-        fill(top, 0.7)
-        for p in [ear, mirrored(ear)] { fill(p, 0.7) }
-        for p in [innerEar, mirrored(innerEar)] { cut(p, 0.6) }
-        for p in [mask, mirrored(mask)] { fill(p, 1) }
-        for x: CGFloat in [-40, 40] { fill(circle(x, -12, 15), 1); cut(circle(x, -12, 7)) }
-        fill(CGPath(roundedRect: CGRect(x: -6, y: -96, width: 12, height: 18), cornerWidth: 5, cornerHeight: 5,
-                    transform: nil), 0.7)
-        fill(circle(0, -100, 7), 1)
-        fill(CGPath(ellipseIn: CGRect(x: -12, y: 13, width: 24, height: 18), transform: nil), 1)
-        let mouth = CGMutablePath()
-        mouth.move(to: CGPoint(x: -16, y: 40))
-        mouth.addCurve(to: CGPoint(x: 16, y: 40), control1: CGPoint(x: -8, y: 52), control2: CGPoint(x: 8, y: 52))
-        fill(mouth.copy(strokingWithWidth: 6, lineCap: .round, lineJoin: .round, miterLimit: 10), 1)
-        if dot {
-            cut(circle(74, -94, 21))
-            fill(circle(74, -94, 14), 1)
-        }
-    }
 }
 
 private extension NSFont {
     func withBold() -> NSFont { NSFontManager.shared.convert(self, toHaveTrait: .boldFontMask) }
-}
-
-/// The batteries of the connected controllers, as macOS's GameController
-/// reports them for a DualSense, a DualSense Edge or any pad that says.
-@MainActor
-enum PadBattery {
-    struct Reading {
-        let name: String
-        let level: Int
-        /// "charging" or "charged"; empty while it runs on its battery.
-        let state: String
-        let symbol: String
-    }
-
-    private static var started = false
-
-    static func start(onChange: @escaping @Sendable () -> Void) {
-        guard !started else { return }
-        started = true
-        // Without it a process with no window in front sees no controller at all.
-        GCController.shouldMonitorBackgroundEvents = true
-        for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in onChange() }
-        }
-    }
-
-    static func readings() -> [Reading] {
-        GCController.controllers().compactMap { pad in
-            guard let battery = pad.battery, battery.batteryState != .unknown else { return nil }
-            let level = Int((battery.batteryLevel * 100).rounded())
-            let name = (pad.vendorName ?? pad.productCategory).replacingOccurrences(of: " Wireless Controller", with: "")
-            let charging = battery.batteryState == .charging, full = battery.batteryState == .full
-            let step = level >= 88 ? "100" : level >= 63 ? "75" : level >= 38 ? "50" : level >= 13 ? "25" : "0"
-            return Reading(name: name, level: level, state: charging ? "charging" : full ? "charged" : "",
-                           symbol: charging ? "battery.100percent.bolt" : "battery.\(step)percent")
-        }
-    }
 }

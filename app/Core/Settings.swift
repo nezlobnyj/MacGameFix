@@ -99,6 +99,18 @@ struct AutoSettings: Codable {
     var testingFixes = false
     /// Each NotProton game's compiled shaders are kept whole (ShaderCache.swift).
     var shaderCache = true
+    /// Limit unfocused CrossOver/NotProton games' Metal FPS and optionally move CPU to E-cores.
+    var backgroundLimit = false
+    var backgroundLimitFPS = 10
+    var backgroundLimitECores = true
+    /// Ease forced fan override back to macOS automatic while an opted-in game is in the background.
+    var fansBackgroundAuto = true
+    /// Local FSR 4 (fsr4-native-macos) D3DMetal consolidation.
+    var fsr4 = false
+    var fsr4Root = ""
+    var fsr4Profile = FSR4.Profile.int8Lite.rawValue
+    var fsr4Sharpness = 0.4
+    var fsr4RCAS = true
 
     init() {}
 
@@ -125,6 +137,15 @@ struct AutoSettings: Codable {
         suppressAWDL = try c.decodeOrDefault(.suppressAWDL, suppressAWDL)
         testingFixes = try c.decodeOrDefault(.testingFixes, testingFixes)
         shaderCache = try c.decodeOrDefault(.shaderCache, shaderCache)
+        backgroundLimit = try c.decodeOrDefault(.backgroundLimit, backgroundLimit)
+        backgroundLimitFPS = try c.decodeOrDefault(.backgroundLimitFPS, backgroundLimitFPS)
+        backgroundLimitECores = try c.decodeOrDefault(.backgroundLimitECores, backgroundLimitECores)
+        fansBackgroundAuto = try c.decodeOrDefault(.fansBackgroundAuto, fansBackgroundAuto)
+        fsr4 = try c.decodeOrDefault(.fsr4, fsr4)
+        fsr4Root = try c.decodeOrDefault(.fsr4Root, fsr4Root)
+        fsr4Profile = try c.decodeOrDefault(.fsr4Profile, fsr4Profile)
+        fsr4Sharpness = try c.decodeOrDefault(.fsr4Sharpness, fsr4Sharpness)
+        fsr4RCAS = try c.decodeOrDefault(.fsr4RCAS, fsr4RCAS)
     }
 
     private static func resolvePath(_ path: String) -> String {

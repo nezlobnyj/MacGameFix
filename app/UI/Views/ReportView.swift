@@ -7,6 +7,7 @@ import SwiftUI
 
 struct ReportView: View {
     @ObservedObject var model: Model
+    var onSelect: ((ProbeGame) -> Void)? = nil
     @State private var search = ""
     @State private var page = 0
     @State private var selection: ProbeGame.ID?
@@ -20,12 +21,15 @@ struct ReportView: View {
     private var pages: Int { max(1, (filtered.count + perPage - 1) / perPage) }
     private var shown: [ProbeGame] { Array(filtered.dropFirst(min(page, pages - 1) * perPage).prefix(perPage)) }
 
+    private func openSelected(_ game: ProbeGame) {
+        if let onSelect { onSelect(game) } else { reporting = game }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("A game that does not work").font(.headline)
-                Text("Click it. MacGameFix looks at what the game is made of, without changing anything in it, and walks "
-                     + "you through a report for an issue on GitHub, which is where it gets fixed. The report names that game alone.")
+                Text("Report a Game Issue").font(.headline)
+                Text("Select a game and click Continue. MacGameFix inspects its folder read-only and builds a GitHub issue report naming that game alone.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 14)
@@ -35,11 +39,20 @@ struct ReportView: View {
                 HStack {
                     TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
                     Spacer()
-                    Button("Look Again") { model.scanProbe() }
+                    Button("Rescan") { model.scanProbe() }
+                    Button("Continue…") {
+                        if let id = selection, let game = model.probeGames.first(where: { $0.id == id }) {
+                            openSelected(game)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selection == nil)
                 }
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
                         GameNameCell(game: game.profile).padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { openSelected(game) }
                     }
                     TableColumn("Runs in") { game in
                         Text(game.places.isEmpty ? "—" : game.places.joined(separator: ", ")).foregroundStyle(.secondary)
@@ -47,9 +60,6 @@ struct ReportView: View {
                     TableColumn("MacGameFix") { game in
                         Text(model.probeFixes[game.id] == nil ? "—" : "Has a fix").foregroundStyle(.secondary)
                     }
-                }
-                .onChange(of: selection) { _, id in
-                    if let id, let game = model.probeGames.first(where: { $0.id == id }) { reporting = game }
                 }
                 PaginatedListFooter(
                     totalCount: model.probeGames.count,
@@ -87,7 +97,7 @@ struct ReportSheet: View {
                     }
                 } header: {
                     HStack(alignment: .center, spacing: 14) {
-                        PadCover(appid: game.appid, height: 96)
+                        PadCover(appid: game.appid, height: 64, iconURL: game.profile.iconURL)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(game.name).font(.title3)
                             Text((game.isSteam ? "Steam app \(game.appid). " : "Local game. ")
@@ -133,7 +143,7 @@ struct ReportSheet: View {
                                 .help("The Wine modules log what this game writes to the pad, from its next start. "
                                       + "Turn it off again afterwards.")
                         } else {
-                            Text("The DualSense controllers improvement is in no CrossOver yet: turn it on in Improvements first.")
+                            Text("The DualSense controllers module is not installed in any CrossOver yet: enable it in Runners & Patches first.")
                                 .foregroundStyle(.secondary)
                         }
                     }

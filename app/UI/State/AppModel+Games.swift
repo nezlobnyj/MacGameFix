@@ -135,9 +135,15 @@ extension Model {
         return hit
     }
 
-    func setFH6Diagnostics(_ on: Bool) {
-        let targets = selected.filter { $0.game.exe.lowercased() == "forzahorizon6.exe" }
-        guard !busy, targets.count == 1, let hit = targets.first else { return }
+    func setFH6Diagnostics(_ on: Bool, hit explicitHit: Hit? = nil) {
+        let hit: Hit?
+        if let explicitHit, explicitHit.game.exe.lowercased() == "forzahorizon6.exe" {
+            hit = explicitHit
+        } else {
+            let targets = selected.filter { $0.game.exe.lowercased() == "forzahorizon6.exe" }
+            hit = targets.count == 1 ? targets.first : nil
+        }
+        guard !busy, let hit else { return }
         busy = true
         Task {
             let code = await Fixer.run(hit.game, folder: hit.folder, prefixes: hit.chosen.map(\.path.path),

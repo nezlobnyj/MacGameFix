@@ -1,4 +1,7 @@
-// Improvements tab: Wine modules, Game Mode, AWDL, Fans, and Shaders.
+// Focused Performance & Runtime views split out of the former monolithic Improvements tab:
+// - GraphicsView (FSR 4 & inline per-bottle ANR controls)
+// - SystemPowerView (Game Mode, Background games, Fans, AWDL, Shaders)
+// - RunnersView (Wine modules & Supported Patches)
 //
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -6,34 +9,209 @@
 import AppKit
 import SwiftUI
 
-struct EngineView: View {
+// MARK: - Graphics (FSR 4)
+
+struct GraphicsView: View {
     @ObservedObject var model: Model
-    @State private var choosingFanGames = false
-    @State private var excludingGameModeGames = false
+    @State private var configuringFSR4Bottles = false
+    @State private var discoveredBottles: [URL] = []
+
+    private var fsrRoot: URL? { model.fsr4ResolvedRoot }
+    private var fsrReady: Bool { model.fsr4RuntimeReady }
+    private var anrAvailable: Bool { model.fsr4ANRAvailable }
+
+    private var bottleRows: [(name: String, path: String, entry: FSR4.BottleEntry?)] {
+        var byPath: [String: (name: String, path: String, entry: FSR4.BottleEntry?)] = [:]
+        for url in discoveredBottles {
+            let p = url.canonicalPath
+            byPath[p] = (url.lastPathComponent, p, model.perGame.fsr4Bottles[p])
+        }
+        for (p, entry) in model.perGame.fsr4Bottles where byPath[p] == nil {
+            byPath[p] = (entry.name, p, entry)
+        }
+        return byPath.values.sorted { ($0.name.lowercased(), $0.path) < ($1.name.lowercased(), $1.path) }
+    }
 
     var body: some View {
         Form {
-            if !model.appManagementBlocked.isEmpty {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("macOS does not let MacGameFix change "
-                              + ListFormatter.localizedString(byJoining: model.appManagementBlocked) + ".",
-                              systemImage: "lock.shield")
-                        Text("Turn MacGameFix on in System Settings › Privacy & Security › App Management, then check again. "
-                             + "Releases signed with MacGameFix's Developer ID are expected to keep this permission across updates; the first update from a release made before the Developer ID, or a build not signed with it, may need it turned on again.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        HStack {
+            Section {
+                LabeledContent("Enable FSR 4") {
+                    HStack(spacing: 10) {
+                        if model.fsr4LiveActive {
+                            FeaturePill(text: "Live", color: .green)
+                        } else if model.settings.fsr4 && fsrReady {
+                            FeaturePill(text: "Ready", color: .accentColor)
+                        }
+                        Toggle("Enable FSR 4", isOn: Binding(
+                            get: { model.settings.fsr4 }, set: { model.setFSR4($0) }))
+                            .labelsHidden().toggleStyle(.switch).disabled(model.busy)
+                    }
+                }
+                LabeledContent("Local runtime") {
+                    HStack(spacing: 8) {
+                        Text(fsrRoot?.path ?? "Not found")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(fsrRoot?.path ?? "Select your local fsr4-native-macos folder.")
+                        if fsrRoot != nil && !fsrReady {
+                            Button("Build Hook…") { model.buildFSR4Hook() }.disabled(model.busy)
+                        }
+                        Button("Choose…") { model.chooseFSR4Root() }.disabled(model.busy)
+                    }
+                }
+                if let info = model.fsr4BuildInfo {
+                    LabeledContent("Runtime build") {
+                        Text(info.displayLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .help("Commit \(info.commit)\nBuilt \(info.builtAt)\nCrossOver: \(info.crossOverApp)")
+                    }
+                }
+                let profiles = model.fsr4AvailableProfiles
+                Picker("Model profile", selection: Binding(
+                    get: { profiles.contains(where: { $0.rawValue == model.settings.fsr4Profile }) ? model.settings.fsr4Profile : FSR4.Profile.int8Lite.rawValue },
+                    set: { model.setFSR4Profile($0) })) {
+                    ForEach(profiles) { profile in
+                        Text(profile.label).tag(profile.rawValue)
+                    }
+                }
+                .disabled(model.busy || !model.settings.fsr4 || !fsrReady)
+                Toggle("RCAS sharpening", isOn: Binding(
+                    get: { model.settings.fsr4RCAS },
+                    set: { model.setFSR4RCAS($0) }))
+                    .disabled(model.busy || !model.settings.fsr4 || !fsrReady)
+                LabeledContent(String(format: "Sharpness (%.2f)", model.settings.fsr4Sharpness)) {
+                    Slider(value: Binding(
+                        get: { model.settings.fsr4Sharpness },
+                        set: { model.setFSR4Sharpness($0, commit: false) }),
+                           in: 0...1, step: 0.05) { editing in
+                        if !editing { model.setFSR4Sharpness(model.settings.fsr4Sharpness, commit: true) }
+                    }
+                    .frame(maxWidth: 220)
+                }
+                .disabled(model.busy || !model.settings.fsr4 || !fsrReady || !model.settings.fsr4RCAS)
+            } header: {
+                ImprovementHeader(symbol: "sparkles", title: "FSR 4 Super Resolution",
+                                  summary: "Replaces MetalFX temporal upscaling in D3DMetal DLSS games via redirect mode (CrossOver.app stays unmodified).")
+            } footer: {
+                Text("Requires macOS 26+, D3DMetal, and DLSS enabled in-game. Profile, RCAS, and ANR changes apply live.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                if bottleRows.isEmpty {
+                    Text("No CrossOver bottles found.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(bottleRows, id: \.path) { row in
+                        let isOn = row.entry?.enabled == true
+                        let fg = row.entry?.fgMode ?? .metalfx
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.name)
+                                Text(row.path)
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                             Spacer()
-                            Button("Check Again") { Task { await model.checkAppManagement() } }
-                            Button("Open App Management…") { model.openAppManagement() }
-                                .keyboardShortcut(.defaultAction)
+                            Picker("Frame Gen", selection: Binding(
+                                get: { fg },
+                                set: { model.setFSR4ForBottle(bottlePath: row.path, frameGen: $0) }
+                            )) {
+                                ForEach(FSR4.FrameGen.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 128)
+                            .disabled(model.busy || !model.settings.fsr4 || !fsrReady || !isOn || (!anrAvailable && fg == .metalfx))
+                            .help(anrAvailable
+                                  ? "Frame generation mode for this bottle. Off (MetalFX) keeps lowest latency."
+                                  : "No valid ANR runtime found in fsr4-native-macos/build.")
+
+                            Toggle("Enable FSR 4 for \(row.name)", isOn: Binding(
+                                get: { isOn },
+                                set: { model.setFSR4ForBottle(bottlePath: row.path, enabled: $0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(model.busy || !model.settings.fsr4 || !fsrReady)
                         }
                     }
                 }
+            } header: {
+                HStack {
+                    Text("CrossOver Bottles")
+                    Spacer()
+                    Button("Bulk Editor…") { configuringFSR4Bottles = true }
+                        .controlSize(.small)
+                        .disabled(model.busy || !model.settings.fsr4 || !fsrReady)
+                }
+            } footer: {
+                Text("Relaunch a bottle’s game after enabling or disabling FSR 4; ANR mode switches apply live.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
-            ForEach(EnginePart.allCases) { part in ImprovementSection(part: part, model: model) }
+            Section("Runtime Status & Logs") {
+                if !model.fsr4Line.isEmpty {
+                    LabeledContent("Configuration") {
+                        Text(model.fsr4Line).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if !model.fsr4LiveLine.isEmpty {
+                    LabeledContent(model.fsr4LiveActive ? "Live" : (model.fsr4LiveProcessAlive ? "Hook loaded" : "Last run")) {
+                        Text(model.fsr4LiveLine)
+                            .font(.caption)
+                            .foregroundStyle(model.fsr4LiveActive ? .green : .secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                if !model.fsr4HookLine.isEmpty {
+                    Text(model.fsr4HookLine)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+                if !model.fsr4Error.isEmpty {
+                    Text(model.fsr4Error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("Open Hook Log") { model.openFSR4HookLog() }.disabled(fsrRoot == nil)
+                    Button("Open FSR 4 Log") { model.openFSR4ActivityLog() }
+                }
+                .controlSize(.small)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            discoveredBottles = Libraries.bottles()
+            model.refreshPerGameStates()
+            model.refreshFSR4()
+        }
+        .sheet(isPresented: $configuringFSR4Bottles) {
+            FSR4BottlesSheet(root: fsrRoot) { entries, snapshot in
+                let saved = try await model.saveFSR4Bottles(entries, replacing: snapshot)
+                model.refreshPerGameStates()
+                return saved
+            }
+        }
+    }
+}
 
+// MARK: - System & Power
+
+struct SystemPowerView: View {
+    @ObservedObject var model: Model
+    @State private var choosingFanGames = false
+    @State private var excludingGameModeGames = false
+    @State private var excludingBackgroundGames = false
+
+    var body: some View {
+        Form {
+            // Game Mode
             Section {
                 LabeledContent("Enable Game Mode integration") {
                     HStack(spacing: 12) {
@@ -45,147 +223,137 @@ struct EngineView: View {
                             .labelsHidden().toggleStyle(.switch).disabled(model.busy)
                     }
                 }
-                .help("Makes recognized CrossOver games eligible for automatic Game Mode. All are included unless excluded. This does not change the system-wide Game Mode policy.")
+                .help("Makes recognized CrossOver games eligible for automatic macOS Game Mode without changing system policy.")
+                LabeledContent("macOS status") {
+                    Text("\(model.gameModeStatus.activity.rawValue) · \(model.gameModeStatus.policy)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if model.settings.gameMode && !model.gameModeLine.isEmpty {
                     Text(model.gameModeLine).font(.caption).foregroundStyle(.secondary)
                 }
-                LabeledContent("Current status") {
-                    Text(model.gameModeStatus.activity.rawValue)
-                        .help("System-wide Game Mode activity reported by macOS; not the CrossOver setup switch.")
-                }
-                LabeledContent("Enablement policy") {
-                    Text(model.gameModeStatus.policy)
-                        .help("Automatic lets macOS decide. Forced On and Forced Off are system-wide policy overrides.")
-                }
-                if let detail = model.gameModeStatus.detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
             } header: {
                 ImprovementHeader(symbol: "speedometer", title: "Game Mode",
-                                  summary: "macOS gives a full-screen game the CPU, the GPU and twice the Bluetooth bandwidth.")
-            } footer: {
-                Text("All recognized games are included unless excluded. Play in macOS full screen. Exclusions remove only MacGameFix’s eligibility setup, not system-wide Game Mode. Status refreshes every 5 seconds; switching to this app can make it report Off.")
-                    .font(.caption).foregroundStyle(.secondary)
+                                  summary: "Prioritizes CPU, GPU, and Bluetooth bandwidth for full-screen CrossOver games.")
             }
 
+            // Background games
             Section {
-                LabeledContent("Suppress AWDL") {
-                    Toggle("Suppress AWDL", isOn: Binding(
-                        get: { model.settings.suppressAWDL }, set: { model.setAWDL($0) }))
-                        .labelsHidden().toggleStyle(.switch).disabled(model.busy)
+                let bgAvailable = BackgroundLimit.available(gameMode: model.settings.gameMode)
+                let bgEffective = BackgroundLimit.effectiveEnabled(requested: model.settings.backgroundLimit,
+                                                                   gameMode: model.settings.gameMode)
+                LabeledContent("Limit unfocused games") {
+                    HStack(spacing: 12) {
+                        Button("Exclude Games…") { excludingBackgroundGames = true }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy || !bgEffective)
+                        Toggle("Limit unfocused games", isOn: Binding(
+                            get: { bgEffective }, set: { model.setBackgroundLimit($0) }))
+                            .labelsHidden().toggleStyle(.switch).disabled(model.busy || !bgAvailable)
+                    }
                 }
-                LabeledContent("Helper status") {
-                    Button(AWDL.helperInstalled ? "Repair Helper…" : "Install Helper…") { model.repairAWDL() }
-                        .disabled(model.busy)
+                if !bgAvailable {
+                    Text("Enable Game Mode integration first.").font(.caption).foregroundStyle(.secondary)
+                } else if !model.settings.gameMode {
+                    Text("NotProton only. Enable Game Mode integration for CrossOver games.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(model.awdlStatus).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !model.awdlError.isEmpty {
-                    Text(model.awdlError).font(.caption).foregroundStyle(.red)
+                Picker("Background FPS cap", selection: Binding(
+                    get: { model.settings.backgroundLimitFPS },
+                    set: { model.setBackgroundLimitFPS($0) })) {
+                    ForEach(BackgroundLimit.fpsChoices, id: \.self) { fps in
+                        Text("\(fps) FPS").tag(fps)
+                    }
+                }
+                .disabled(model.busy || !bgEffective)
+                Toggle("Move CPU to Efficiency cores", isOn: Binding(
+                    get: { model.settings.backgroundLimitECores },
+                    set: { model.setBackgroundLimitECores($0) }))
+                    .disabled(model.busy || !bgEffective)
+                    .help("Applies PRIO_DARWIN_BG while unfocused. Turn off if background audio crackles.")
+                if !model.backgroundLimitLine.isEmpty {
+                    Text(model.backgroundLimitLine)
+                        .font(.caption)
+                        .foregroundStyle(model.backgroundLimitLine.hasPrefix("Could not") ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
-                ImprovementHeader(symbol: "antenna.radiowaves.left.and.right.slash", title: "AWDL",
-                                  summary: "Reduces interference from Apple’s peer-to-peer wireless interface.")
-            } footer: {
-                Text(AWDL.explanation(enabled: model.settings.suppressAWDL, gameMode: model.settings.gameMode))
-                    .font(.caption).foregroundStyle(.secondary)
+                ImprovementHeader(symbol: "tortoise", title: "Background Games",
+                                  summary: "Caps Metal FPS and lowers CPU priority while a game is unfocused.")
             }
 
+            // Fans
             Section {
                 LabeledContent("Enable game fan control") {
                     HStack(spacing: 12) {
                         Button("Select Games…") { choosingFanGames = true }
                             .buttonStyle(.bordered)
                             .disabled(model.busy || model.fansState == .absent)
-                            .help("Only selected game executables override macOS fan control. Choices are saved for future launches.")
                         Toggle("Enable game fan control", isOn: Binding(
                             get: { model.fansState != .absent }, set: { model.setFans($0) }))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .disabled(model.busy)
+                            .labelsHidden().toggleStyle(.switch).disabled(model.busy)
                     }
                 }
-                .help("Installs a helper that ramps the fans to maximum over 10 seconds while an opted-in game "
-                      + "executable runs, then restores macOS automatic control. Select Games works with CrossOver "
-                      + "and identified NotProton executables; MGF_FANS=max also works with NotProton. "
-                      + "macOS asks for administrator authorization to install the helper.")
                 if model.fansState == .outdated {
-                    LabeledContent("This MacGameFix carries a newer helper") {
+                    LabeledContent("Newer helper available") {
                         Button("Update…") { model.setFans(true) }.disabled(model.busy)
-                    }
-                    .foregroundStyle(.orange)
+                    }.foregroundStyle(.orange)
                 }
+                Toggle("Ease fans when game is in background", isOn: Binding(
+                    get: { model.settings.fansBackgroundAuto },
+                    set: { model.setFansBackgroundAuto($0) }))
+                    .disabled(model.busy || model.fansState == .absent)
+                    .help("Returns fans to automatic 5 seconds after losing focus.")
                 if model.fansState != .absent && !model.fansLine.isEmpty {
                     Text("Last helper report: " + Fans.reportSummary(model.fansLine))
                         .font(.caption).foregroundStyle(.secondary)
-                        .help("Last logged event, not a live heartbeat.\n" + model.fansLine)
+                        .help(model.fansLine)
                 }
                 if !model.fansError.isEmpty {
                     Text(model.fansError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
                 ImprovementHeader(symbol: "fan", title: "Fans",
-                                  summary: "Ramps the fans to 100% over 10 seconds for selected games once run, restores macOS automatic control on quit.")
-            } footer: {
-                Text("Only selected games override automatic fan control. With no games selected, macOS controls the fans unless a NotProton launch explicitly uses MGF_FANS=max. Selections are saved for future launches.")
-                    .font(.caption).foregroundStyle(.secondary)
+                                  summary: "Ramps fans to 100% for opted-in games and restores automatic control on quit.")
             }
 
+            // AWDL
             Section {
-                Toggle("Keep each game's compiled shaders whole", isOn: Binding(get: { model.settings.shaderCache },
-                                                                              set: { model.setShaderCache($0) }))
-                    .help("macOS keeps the shaders a game compiled in one of four files, and hands the game whichever is "
-                          + "free at its next start: sometimes an empty one, and the game compiles them all again. With "
-                          + "this on, once a game is closed its fullest file is copied over the other three, so every "
-                          + "start finds them. The copies take no space of their own.")
+                LabeledContent("Suppress AWDL") {
+                    HStack(spacing: 12) {
+                        Button(AWDL.helperInstalled ? "Repair Helper…" : "Install Helper…") { model.repairAWDL() }
+                            .disabled(model.busy)
+                        Toggle("Suppress AWDL", isOn: Binding(
+                            get: { model.settings.suppressAWDL }, set: { model.setAWDL($0) }))
+                            .labelsHidden().toggleStyle(.switch).disabled(model.busy)
+                    }
+                }
+                Text(model.awdlStatus).font(.caption).foregroundStyle(.secondary)
+                if !model.awdlError.isEmpty {
+                    Text(model.awdlError).font(.caption).foregroundStyle(.red)
+                }
+            } header: {
+                ImprovementHeader(symbol: "antenna.radiowaves.left.and.right.slash", title: "AWDL",
+                                  summary: "Reduces wireless latency spikes from Apple’s peer-to-peer interface.")
+            }
+
+            // Shaders
+            Section {
+                Toggle("Keep compiled shaders whole (NotProton)", isOn: Binding(
+                    get: { model.settings.shaderCache }, set: { model.setShaderCache($0) }))
+                    .help("Copies a NotProton game’s fullest shader cache across its four slots when closed.")
                 if model.settings.shaderCache && !model.shaderLine.isEmpty {
                     Text(model.shaderLine).font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
                 ImprovementHeader(symbol: "square.stack.3d.up", title: "Shaders",
-                                  summary: "A game compiles each shader the first time it draws with it, and should not have to do it twice.")
-            } footer: {
-                Text("For the games NotProton runs. Done from the menu bar while a game is closed; nothing is compiled, and nothing of CrossOver's own cache is touched.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle("Also into runners for new CrossOver builds", isOn: Binding(
-                    get: { model.settings.modulesNewBuilds },
-                    set: { on in model.mutateSettings { $0.modulesNewBuilds = on }; model.objectWillChange.send() }))
-                    .help("With updates on Automatic: when NotProton adds a runner for a new CrossOver build and "
-                          + "there are modules for it, each improvement goes there too, once a runner that is on has it.")
-                HStack {
-                    let behind = model.engineRows.filter { model.engineBehind($0) }
-                    if !behind.isEmpty {
-                        Button("Update All (\(behind.count))") { model.engineBatch(behind, install: true) }
-                            .help("Brings every improvement that is on and behind up to date.")
-                    }
-                    Spacer()
-                    Button("Look Again") { model.scanEngine() }
-                }
-                .disabled(model.busy)
-            } header: {
-                Text("Runners")
-            } footer: {
-                Text("New Wine modules come with MacGameFix's updates, in Settings. This MacGameFix has modules for: "
-                     + model.engineBuilds.map(\.crossover).joined(separator: ", ") + ".")
-                    .font(.caption).foregroundStyle(.secondary)
+                                  summary: "Prevents NotProton games from recompiling shaders on alternate cache slots.")
             }
         }
         .formStyle(.grouped)
         .onAppear {
-            if model.engineRows.isEmpty { model.scanEngine() }
             model.refreshFans()
+            model.refreshBackgroundLimit()
             model.refreshShaders(keep: model.settings.shaderCache)
-        }
-        .task {
-            while !Task.isCancelled {
-                model.fansLine = Fans.lastLine()
-                model.awdlStatus = AWDL.status
-                do { try await Task.sleep(for: .seconds(2)) } catch { break }
-            }
         }
         .task {
             while !Task.isCancelled {
@@ -194,14 +362,79 @@ struct EngineView: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
             }
         }
-        .sheet(isPresented: $choosingFanGames) {
+        .sheet(isPresented: $choosingFanGames, onDismiss: { model.refreshPerGameStates() }) {
             FansGamesSheet(games: model.libraryEntries, helperReady: model.fansState != .absent)
         }
-        .sheet(isPresented: $excludingGameModeGames) {
+        .sheet(isPresented: $excludingGameModeGames, onDismiss: { model.refreshPerGameStates() }) {
             GameModeExclusionsSheet(games: model.libraryEntries)
+        }
+        .sheet(isPresented: $excludingBackgroundGames, onDismiss: { model.refreshPerGameStates() }) {
+            BackgroundLimitExclusionsSheet(games: model.libraryEntries)
         }
     }
 }
+
+// MARK: - Runners & Patches
+
+struct RunnersView: View {
+    @ObservedObject var model: Model
+    @State private var supported = false
+
+    var body: some View {
+        Form {
+            if !model.appManagementBlocked.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("macOS does not let MacGameFix change "
+                              + ListFormatter.localizedString(byJoining: model.appManagementBlocked) + ".",
+                              systemImage: "lock.shield")
+                        Text("Turn MacGameFix on in System Settings › Privacy & Security › App Management, then check again.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Spacer()
+                            Button("Check Again") { Task { await model.checkAppManagement() } }
+                            Button("Open App Management…") { model.openAppManagement() }
+                                .keyboardShortcut(.defaultAction)
+                        }
+                    }
+                }
+            }
+
+            // Runners summary placed at the TOP right above the Wine module switches it governs.
+            Section {
+                Toggle("Auto-install into new CrossOver builds", isOn: Binding(
+                    get: { model.settings.modulesNewBuilds },
+                    set: { on in model.mutateSettings { $0.modulesNewBuilds = on }; model.objectWillChange.send() }))
+                    .help("When NotProton adds a runner for a new CrossOver build, carry enabled modules over automatically.")
+                HStack {
+                    let behind = model.engineRows.filter { model.engineBehind($0) }
+                    if !behind.isEmpty {
+                        Button("Update All (\(behind.count))") { model.engineBatch(behind, install: true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button("Supported Patches…") { supported = true }
+                    Spacer()
+                    Button("Rescan Runners") { model.scanEngine() }
+                }
+                .disabled(model.busy)
+            } header: {
+                Text("Runners")
+            } footer: {
+                Text("Supported builds: " + model.engineBuilds.map(\.crossover).joined(separator: ", ") + ".")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            ForEach(EnginePart.allCases) { part in ImprovementSection(part: part, model: model) }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            if model.engineRows.isEmpty { model.scanEngine() }
+        }
+        .sheet(isPresented: $supported) { SupportedPatchesSheet(games: model.games) }
+    }
+}
+
+// MARK: - Shared Section Components
 
 struct ImprovementHeader: View {
     let symbol: String

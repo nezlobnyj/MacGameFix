@@ -8,6 +8,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var model: Model
+    @State private var showingReport = false
+    @State private var reportTarget: ProbeGame?
 
     var body: some View {
         Form {
@@ -137,8 +139,29 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section {
-                DisclosureGroup("Log (\(model.log.count))") {
+            Section("Diagnostics & Logs") {
+                LabeledContent("Tools") {
+                    HStack(spacing: 8) {
+                        Button("Report a Game Issue…") { showingReport = true }
+                        Button("FSR 4 Log") { model.openFSR4ActivityLog() }
+                        Button("FSR 4 Hook Log") { model.openFSR4HookLog() }
+                            .disabled(FSR4.resolvedRoot(configured: model.settings.fsr4Root) == nil)
+                    }
+                    .controlSize(.small)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Activity Log (\(model.log.count))").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(model.log.joined(separator: "\n"), forType: .string)
+                        }
+                        .disabled(model.log.isEmpty)
+                        Button("Clear") { model.log.removeAll() }
+                            .disabled(model.log.isEmpty)
+                    }
+                    .controlSize(.small)
                     ScrollView {
                         if model.log.isEmpty {
                             Text("No log entries yet.")
@@ -152,18 +175,7 @@ struct SettingsView: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    .frame(height: 160)
-                    HStack {
-                        Spacer()
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(model.log.joined(separator: "\n"), forType: .string)
-                        }
-                        .disabled(model.log.isEmpty)
-                        Button("Clear") { model.log.removeAll() }
-                            .disabled(model.log.isEmpty)
-                    }
-                    .controlSize(.small)
+                    .frame(height: 180)
                 }
             }
         }
@@ -171,6 +183,38 @@ struct SettingsView: View {
         .onAppear {
             if model.engineRows.isEmpty { model.scanEngine() }
             model.refreshEvents()
+        }
+        .sheet(isPresented: $showingReport, onDismiss: { reportTarget = nil }) {
+            if let target = reportTarget {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button {
+                            reportTarget = nil
+                        } label: {
+                            Label("All Games", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(.borderless)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    ReportSheet(game: target, model: model)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    ReportView(model: model) { selected in
+                        reportTarget = selected
+                    }
+                    .padding(.horizontal, 16)
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { showingReport = false }.keyboardShortcut(.cancelAction)
+                    }
+                    .padding(12)
+                }
+                .frame(width: 760, height: 560)
+            }
         }
     }
 }

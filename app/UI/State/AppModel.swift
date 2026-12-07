@@ -42,6 +42,46 @@ final class Model: ObservableObject {
     @Published private(set) var settingsReady = false
     @Published var gameModeLine = ""
     @Published var gameModeStatus = GameMode.PolicyStatus()
+    @Published var backgroundLimitLine = ""
+    struct PerGameSnapshot: Equatable, Sendable {
+        var gameModeExcludedIDs: Set<String> = []
+        var gameModeBlockedNames: Set<String> = []
+        var bgExcludedIDs: Set<String> = []
+        var fanSelectedPaths: Set<String> = []
+        var fsr4Bottles: [String: FSR4.BottleEntry] = [:]
+        var crossOverLibraries: Set<String> = []
+        var notProtonAvailable: Bool = false
+    }
+
+    @Published var perGame = PerGameSnapshot()
+    @Published var perGameError = ""
+    @Published var perGameErrorGameID: String?
+    var perGameGeneration: UInt64 = 0
+
+    // Persistent Games browse state across sidebar switches
+    @Published var gamesSearch = ""
+    @Published var gamesFilter = "All"
+    @Published var selectedGameID: String?
+
+    // Cached off-main-actor FSR 4 runtime capabilities (never hash ANR on UI thread)
+    @Published var fsr4ResolvedRoot: URL?
+    @Published var fsr4RuntimeReady = false
+    @Published var fsr4BuildInfo: FSR4.BuildStamp?
+    @Published var fsr4ANRAvailable = false
+    @Published var fsr4AvailableProfiles: [FSR4.Profile] = [.int8Lite, .int8LitePixfix, .exactFast]
+    var fsr4PollGeneration: UInt64 = 0
+    var fsr4CapabilitiesGeneration: UInt64 = 0
+
+    @Published var fsr4Line = ""
+    @Published var fsr4LiveLine = ""
+    @Published var fsr4LiveActive = false
+    @Published var fsr4LiveProcessAlive = false
+    @Published var fsr4HookLine = ""
+    @Published var fsr4Error = ""
+    var fsr4ObservedPID: Int32 = 0
+    var fsr4ObservedActive = false
+    var fsr4ObservedReplaced = 0
+    var fsr4ObservedEncodes = 0
     @Published var shaderLine = ""
     @Published var fansState = Fans.state()
     @Published var fansLine = Fans.lastLine()
@@ -123,8 +163,11 @@ final class Model: ObservableObject {
     init(startServices: Bool = true) {
         guard startServices else { return }
         Task {
-            do { settings = try await AutoSettings.loadAsync() }
-            catch {
+            var settingsLoaded = false
+            do {
+                settings = try await AutoSettings.loadAsync()
+                settingsLoaded = true
+            } catch {
                 let message = "Settings could not be read: \(error.localizedDescription)"
                 settingsError = message
                 logEvent(message)
@@ -132,6 +175,17 @@ final class Model: ObservableObject {
             pad = (try? await FileLock.performIO { try PadStore.load() }) ?? PadStore()
             await startWindowServices()
             settingsReady = true
+            refreshPerGameStates()
+            refreshFSR4Capabilities()
+            if settingsLoaded {
+                refreshFans()
+                refreshBackgroundLimit()
+                refreshFSR4()
+            } else {
+                fansState = Fans.state()
+                fansLine = Fans.lastLine()
+            }
+            if engineRows.isEmpty { scanEngine() }
             scan()
         }
     }
@@ -146,8 +200,9 @@ final class Model: ObservableObject {
         }
         if agentOn, let me = Bundle.main.executablePath {
             await Task.detached {
-                if LaunchAgent.isCurrent(executable: me) { LaunchAgent.start() }
-                else { try? LaunchAgent.enable(executable: me) }
+                if !LaunchAgent.isCurrent(executable: me) {
+                    try? LaunchAgent.enable(executable: me)
+                }
             }.value
         }
         if !updateChoicesAgree { setUpdateMode(updateMode) }

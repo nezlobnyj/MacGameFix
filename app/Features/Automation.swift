@@ -534,12 +534,7 @@ enum Agent {
 
     @MainActor
     static func runForever() -> Never {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let delegate = MenuBarAgent()
-        app.delegate = delegate
-        app.run()
-        exit(0)
+        MenuBarAgent.runApp(showWindow: false, review: false)
     }
 }
 
@@ -621,17 +616,14 @@ enum LaunchAgent {
     static func enable(executable: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-        launchctl(["bootout", service])
         try job(executable: executable).write(to: plist)
-        launchctl(["bootstrap", domain, plist.path])
     }
 
     static func start() {
-        launchctl(["kickstart", service])
+        // Single-process app runs the menu bar in-process; no separate launchctl kickstart needed.
     }
 
     static func disable() {
-        launchctl(["bootout", service])
         try? FileManager.default.removeItem(at: plist)
     }
 

@@ -130,6 +130,26 @@ enum GameMode {
             throw ExclusionFailure(message: "Could not lock Game Mode settings: \(error.localizedDescription)")
         }
         defer { lock.release() }
+        try saveExclusionsLocked(games, replacing: original)
+    }
+
+    /// Atomic single-game read-modify-write under one `InstallLock` acquisition.
+    static func setExcluded(_ game: ExcludedGame, excluded: Bool) throws {
+        let lock: InstallLock
+        do {
+            lock = try InstallLock.acquireSync()
+        } catch {
+            throw ExclusionFailure(message: "Could not lock Game Mode settings: \(error.localizedDescription)")
+        }
+        defer { lock.release() }
+        let original = try exclusionData()
+        var list = try excludedGames(in: original)
+        list.removeAll { $0.id == game.id }
+        if excluded { list.append(game) }
+        try saveExclusionsLocked(list, replacing: original)
+    }
+
+    private static func saveExclusionsLocked(_ games: [ExcludedGame], replacing original: Data) throws {
         guard try exclusionData() == original else {
             throw ExclusionFailure(message: "Exclusions changed outside this dialog. Reopen Exclude Games to load the latest choices.")
         }
@@ -231,15 +251,30 @@ enum GameMode {
             try fm.createDirectory(at: macos, withIntermediateDirectories: true)
             // The copy is redone when CrossOver's loader changes, which its stamp says;
             // comparing contents would redo a copy that had to be signed again every time.
-            let stamp = winetemp(for: loader.path)?.lastPathComponent ?? ""
+            let allowDylib = AutoSettings.load().backgroundLimit
+            let stamp = (winetemp(for: loader.path)?.lastPathComponent ?? "") + (allowDylib ? "|bglimit2" : "")
             if (try? String(contentsOf: source, encoding: .utf8)) != stamp || !fm.fileExists(atPath: copy.path) {
-                try? fm.removeItem(at: copy)
-                try fm.copyItem(at: loader.path, to: copy)
-                // The arm64 loader is signed as the executable of its own wine.app, whose
-                // sealed resources a copy leaves behind: such a copy is signed again, ad hoc,
-                // with its entitlements, as NotProton's runners have it.
-                if ProcessRunner.runSilent("/usr/bin/codesign", ["-v", copy.path]) != 0 {
-                    _ = ProcessRunner.runSilent("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements,flags,runtime", copy.path])
+                // Stage the new loader candidate first so a failed injection or codesign
+                // never deletes or publishes a broken loader over a working copy.
+                let staged = macos.appendingPathComponent(".wine.new")
+                try? fm.removeItem(at: staged)
+                try fm.copyItem(at: loader.path, to: staged)
+                var loaderReady = true
+                if allowDylib {
+                    let injected = BackgroundLimit.injectWeakDylib(into: staged, targetDylib: BackgroundLimit.installedDylib)
+                    let signed = ProcessRunner.runSilent("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements", staged.path]) == 0
+                    loaderReady = injected && signed
+                } else if ProcessRunner.runSilent("/usr/bin/codesign", ["-v", staged.path]) != 0 {
+                    loaderReady = ProcessRunner.runSilent("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements,flags,runtime", staged.path]) == 0
+                }
+                guard loaderReady else {
+                    try? fm.removeItem(at: staged)
+                    return nil
+                }
+                if fm.fileExists(atPath: copy.path) {
+                    _ = try fm.replaceItemAt(copy, withItemAt: staged)
+                } else {
+                    try fm.moveItem(at: staged, to: copy)
                 }
                 try stamp.write(to: source, atomically: true, encoding: .utf8)
                 changed = true
@@ -278,6 +313,7 @@ enum GameMode {
         let at: Date
         let directories: [DirectoryStamp]
         let names: [String]
+        let blockedNames: [String]?
     }
     private static var runtimeScanFile: URL { root.appendingPathComponent("runtime-executables.json") }
 
@@ -356,7 +392,19 @@ enum GameMode {
     /// at arbitrary depth. No bottle-wide scan and no additions to the UI catalog.
     static func currentNames(_ loaders: [Loader], now: Date = Date(),
                              shortcuts: [InstalledGame]? = nil, exclusions: [ExcludedGame]? = nil) -> Set<String> {
-        guard let optedOut = exclusions ?? (try? excludedGames(in: exclusionData())) else { return [] }
+        scanRuntimeNames(loaders, now: now, shortcuts: shortcuts, exclusions: exclusions).names
+    }
+
+    /// Lowercased executable basenames vetoed by Game Mode exclusions (including
+    /// folder-discovered child and bootstrap aliases), matching `currentNames`.
+    static func blockedExecutableNames(exclusions: [ExcludedGame]? = nil, now: Date = Date(),
+                                       shortcuts: [InstalledGame]? = nil) -> Set<String> {
+        scanRuntimeNames(loaders(), now: now, shortcuts: shortcuts, exclusions: exclusions).blocked
+    }
+
+    private static func scanRuntimeNames(_ loaders: [Loader], now: Date,
+                                         shortcuts: [InstalledGame]?, exclusions: [ExcludedGame]?) -> (names: Set<String>, blocked: Set<String>) {
+        guard let optedOut = exclusions ?? (try? excludedGames(in: exclusionData())) else { return ([], []) }
         let shortcuts = shortcuts ?? CrossOverShortcuts.installed()
         let excluded = wineOwn(loaders).union(["steam.exe", "steamwebhelper.exe", "uninstall.exe", "unins000.exe"])
         let blockedRoots = optedOut.map { game -> String in
@@ -386,11 +434,12 @@ enum GameMode {
             + optedOut.map { "opt-out:" + $0.id + "|" + $0.folder + "|" + ($0.executable ?? "") }.sorted()
         if let data = try? Data(contentsOf: runtimeScanFile),
            let scan = try? JSONDecoder().decode(RuntimeScan.self, from: data), scan.inputs == inputs,
+           let cachedBlocked = scan.blockedNames,
            now >= scan.at, now.timeIntervalSince(scan.at) < 1800,
            scan.directories.allSatisfy({ stamp in
                directoryStamp(URL(fileURLWithPath: stamp.path))?.modified == stamp.modified
            }) {
-            return Set(scan.names)
+            return (Set(scan.names), Set(cachedBlocked))
         }
         var names: [String: String] = [:]
         var blockedNames = Set<String>()
@@ -432,11 +481,13 @@ enum GameMode {
         // Loader aliases are per-name, not per-bottle. An exclusion vetoes a
         // shared basename too; otherwise the excluded game would stay eligible.
         let result = names.filter { !blockedNames.contains($0.key) }.map(\.value).sorted()
-        if complete, let data = try? JSONEncoder().encode(RuntimeScan(inputs: inputs, at: now, directories: stamps, names: result)) {
+        let sortedBlocked = blockedNames.sorted()
+        if complete, let data = try? JSONEncoder().encode(RuntimeScan(inputs: inputs, at: now, directories: stamps,
+                                                                      names: result, blockedNames: sortedBlocked)) {
             try? fm.createDirectory(at: root, withIntermediateDirectories: true)
             try? data.write(to: runtimeScanFile, options: .atomic)
         }
-        return Set(result)
+        return (Set(result), blockedNames)
     }
 
     /// The exes Wine itself ships: services, explorer and the rest.
@@ -491,16 +542,18 @@ enum GameMode {
         var changed: [String] = []
         let lowerNames = Set(names.map { $0.lowercased() })
         for loader in loaders {
-            guard let bundled = makeBundle(for: loader), let dir = winetemp(for: loader.path) else { continue }
-            let copy = bundled.copy
-            if bundled.changed { register(bundle(for: loader)) }
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            // Remove only our links whose game installation/target disappeared.
+            guard let dir = winetemp(for: loader.path) else { continue }
+            // Always remove obsolete links for excluded/removed games even if
+            // preparing a replacement loader bundle fails.
             for link in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
             where !lowerNames.contains(link.lastPathComponent.lowercased()) {
                 if let destination = try? fm.destinationOfSymbolicLink(atPath: link.path),
                    destination.hasPrefix(root.path + "/") { try? fm.removeItem(at: link) }
             }
+            guard let bundled = makeBundle(for: loader) else { continue }
+            let copy = bundled.copy
+            if bundled.changed { register(bundle(for: loader)) }
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var linked = 0
             for name in names {
                 // The loader again under the exe's name, as ntdll's own link has it, so the

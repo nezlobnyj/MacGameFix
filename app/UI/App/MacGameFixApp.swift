@@ -6,32 +6,105 @@
 import AppKit
 import SwiftUI
 
+enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
+    case games
+    case graphics
+    case systemPower
+    case controllers
+    case runners
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .games: return "Games"
+        case .graphics: return "FSR 4"
+        case .systemPower: return "System & Power"
+        case .controllers: return "Controllers"
+        case .runners: return "Runners & Patches"
+        case .settings: return "Settings & Logs"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .games: return "square.grid.2x2"
+        case .graphics: return "sparkles"
+        case .systemPower: return "gauge.with.dots.needle.67percent"
+        case .controllers: return "gamecontroller"
+        case .runners: return "shippingbox"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
 struct ContentView: View {
     @StateObject private var model = Model()
+    @State private var selection: SidebarSection? = .games
     @State private var windowSize = CGSize.zero
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if model.hasBanner { UpdateBanner(model: model) }
-            if !model.behind.isEmpty { FixesBanner(model: model) }
-            TabView {
-                GamesView(model: model).padding(.top, 6)
-                    .tabItem { Text("Games") }
-                EngineView(model: model).padding(.top, 6)
-                    .tabItem { Text("Improvements") }
-                ControllersView(model: model).padding(.top, 6)
-                    .tabItem { Text("Game Feel") }
-                ReportView(model: model).padding(.top, 6)
-                    .tabItem { Text("Report") }
-                SettingsView(model: model).padding(.top, 6)
-                    .tabItem { Text("Settings") }
+        NavigationSplitView {
+            List(selection: $selection) {
+                Section("Library") {
+                    sidebarRow(.games, badge: model.libraryEntries.isEmpty ? nil : "\(model.libraryEntries.count)")
+                }
+                Section("Performance") {
+                    sidebarRow(.graphics, activeDot: model.fsr4LiveActive ? .green : (model.settings.fsr4 ? .accentColor : nil))
+                    sidebarRow(.systemPower, activeDot: (model.settings.gameMode || model.settings.suppressAWDL || model.fansState != .absent || model.settings.backgroundLimit) ? .accentColor : nil)
+                    sidebarRow(.controllers)
+                }
+                Section("Runtime") {
+                    let behind = model.engineRows.filter { model.engineBehind($0) }.count
+                    sidebarRow(.runners, badge: behind > 0 ? "\(behind)" : nil)
+                }
+                Section("App") {
+                    sidebarRow(.settings, badge: model.hasBanner ? "!" : nil)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 205, max: 240)
+        } detail: {
+            VStack(alignment: .leading, spacing: 0) {
+                if model.hasBanner || !model.behind.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.hasBanner { UpdateBanner(model: model) }
+                        if !model.behind.isEmpty { FixesBanner(model: model) }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 6)
+                }
+                detailView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(16)
-        .frame(minWidth: 720, minHeight: 460)
+        .frame(minWidth: 900, minHeight: 540)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { windowSize = $0 }
         .environment(\.windowSize, windowSize)
         .disabled(!model.settingsReady)
+        .task {
+            while !Task.isCancelled {
+                if model.settingsReady {
+                    let fans = Fans.lastLine()
+                    if model.fansLine != fans { model.fansLine = fans }
+                    let awdl = AWDL.status
+                    if model.awdlStatus != awdl { model.awdlStatus = awdl }
+                    if model.settings.fsr4 || model.fsr4ObservedPID > 0 {
+                        model.refreshFSR4LiveStatus()
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mgfOpenSettings)) { _ in
+            selection = .settings
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mgfOpenReview)) { _ in
+            selection = .games
+            model.onlyReview = true
+        }
         .alert("Settings Error", isPresented: Binding(
             get: { model.settingsError != nil },
             set: { if !$0 { model.settingsError = nil } }
@@ -41,11 +114,51 @@ struct ContentView: View {
             Text(model.settingsError ?? "")
         }
     }
+
+    @ViewBuilder
+    private func sidebarRow(_ section: SidebarSection, badge: String? = nil, activeDot: Color? = nil) -> some View {
+        HStack {
+            Label(section.title, systemImage: section.symbol)
+            Spacer()
+            if let activeDot {
+                Circle().fill(activeDot).frame(width: 7, height: 7)
+                    .accessibilityLabel(activeDot == .green ? "Active live" : "Enabled")
+            }
+            if let badge {
+                Text(badge)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
+        }
+        .tag(section)
+    }
+
+    @ViewBuilder
+    private var detailView: some View {
+        switch selection ?? .games {
+        case .games:
+            GamesView(model: model)
+        case .graphics:
+            GraphicsView(model: model)
+        case .systemPower:
+            SystemPowerView(model: model)
+        case .controllers:
+            ControllersView(model: model)
+        case .runners:
+            RunnersView(model: model)
+        case .settings:
+            SettingsView(model: model)
+        }
+    }
 }
 
 @MainActor
 enum AppLifetime {
     static let quitNotification = Notification.Name("io.github.macgamefix.quit-all")
+    static let openWindowNotification = Notification.Name("io.github.macgamefix.open-window")
     static let instanceGeneration = UUID().uuidString
     static var quitting = false
     /// True during `AppUpdate.relaunch` so the exiting old window never broadcasts
@@ -101,10 +214,13 @@ enum AppLifetime {
 final class WindowApp: NSObject, NSApplicationDelegate {
     static var busy = false {
         didSet {
-            if !busy && quitWaiting {
-                quitWaiting = false
-                if quitAllWhenDone { AppLifetime.quitPeers() }
-                NSApp.reply(toApplicationShouldTerminate: true)
+            if !busy {
+                MenuBarAgent.shared?.notifyWindowIdle()
+                if quitWaiting {
+                    quitWaiting = false
+                    if quitAllWhenDone { AppLifetime.quitPeers() }
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
             }
         }
     }
@@ -115,6 +231,7 @@ final class WindowApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppLifetime.listenForPeerQuit(processStartedAt: startedAt)
+        BackgroundLimit.startFrontmostTracking()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -136,6 +253,11 @@ final class WindowApp: NSObject, NSApplicationDelegate {
     }
 }
 
+extension Notification.Name {
+    static let mgfOpenSettings = Notification.Name("io.github.macgamefix.open-settings")
+    static let mgfOpenReview = Notification.Name("io.github.macgamefix.open-review")
+}
+
 struct MacGameFixApp: App {
     @NSApplicationDelegateAdaptor(WindowApp.self) private var delegate
 
@@ -143,5 +265,13 @@ struct MacGameFixApp: App {
         WindowGroup("MacGameFix") { ContentView() }
             .defaultSize(width: 1080, height: 760)
             .windowResizability(.contentMinSize)
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") {
+                        NotificationCenter.default.post(name: .mgfOpenSettings, object: nil)
+                    }
+                    .keyboardShortcut(",", modifiers: .command)
+                }
+            }
     }
 }

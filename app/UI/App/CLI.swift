@@ -3,6 +3,7 @@
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AppKit
 import CryptoKit
 import Foundation
 
@@ -23,7 +24,10 @@ enum Entry {
             done.wait()
             exit(box.code)
         }
-        if args.contains("--agent") { MainActor.assumeIsolated { Agent.runForever() } }
+        if args.contains("--agent") {
+            handoffIfAlreadyRunning(openWindow: false, review: false)
+            MainActor.assumeIsolated { Agent.runForever() }
+        }
         if args.contains("--menu-report") {
             let settings = AutoSettings.load(), state = AgentState.load()
             let lines = KeptLine.all(settings: settings, state: state)
@@ -326,7 +330,30 @@ enum Entry {
                 exit(1)
             }
         }
-        MacGameFixApp.main()
+        handoffIfAlreadyRunning(openWindow: true, review: args.contains("--review"))
+        MainActor.assumeIsolated {
+            MenuBarAgent.runApp(showWindow: true, review: args.contains("--review"))
+        }
+    }
+
+    /// Single-instance guard: if another MacGameFix process with the same bundle
+    /// identifier is already running, ask it to open/focus its window (when not
+    /// `--agent`) and exit immediately so duplicate Dock icons and processes never appear.
+    private static func handoffIfAlreadyRunning(openWindow: Bool, review: Bool) {
+        guard let bid = Bundle.main.bundleIdentifier, !bid.isEmpty else { return }
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+            .first(where: { $0.processIdentifier != me }) else { return }
+        if openWindow {
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("io.github.macgamefix.open-window"),
+                object: nil,
+                userInfo: ["review": review],
+                deliverImmediately: true
+            )
+            existing.activate(options: [.activateAllWindows])
+        }
+        exit(0)
     }
 }
 

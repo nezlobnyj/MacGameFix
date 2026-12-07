@@ -24,7 +24,7 @@ struct ControllersView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !model.padAvailable {
-                Text("Install the DualSense controllers improvement in Improvements to apply these settings to CrossOver games.")
+                Text("Install the DualSense controllers module in Runners & Patches to apply these settings to CrossOver games.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack(alignment: .center) {
@@ -34,26 +34,35 @@ struct ControllersView: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer()
-                Button("Every Game's Settings…") { global = true }
-                    .help("What every game gets unless it has settings of its own: the connection, XInput, the "
-                          + "haptics' strength and the trigger effects, each with a thirty-second try.")
+                Button("Default Settings…") { global = true }
+                    .buttonStyle(.borderedProminent)
+                    .help("Default DualSense settings, haptics strength, and trigger effects with 30-second live test.")
             }
             .padding(.top, 14)
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Per game").font(.headline)
+                    Text("Per-game overrides").font(.headline)
                     TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
                     Spacer()
-                    Button("Look Again") { model.scanPad() }
+                    Button("Rescan") { model.scanPad() }
                     Button("Export…") { model.exportPad() }
-                        .help("The settings and what was seen of each game, to share. No paths or accounts.")
+                        .help("Export controller profiles without paths or account details.")
+                    Button("Configure…") {
+                        if let id = selection, let game = model.padGames.first(where: { $0.id == id }) {
+                            editing = game
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selection == nil)
                 }
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
                         GameNameCell(game: game, customized: !ownOptions(game).isEmpty)
                             .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { editing = game }
                     }
                     TableColumn("Settings") { game in
                         VStack(alignment: .leading) {
@@ -62,9 +71,6 @@ struct ControllersView: View {
                         }.foregroundStyle(.secondary)
                     }
                     TableColumn("Seen") { game in Text(seen(game)).foregroundStyle(.secondary) }
-                }
-                .onChange(of: selection) { _, id in
-                    if let id, let game = model.padGames.first(where: { $0.id == id }) { editing = game }
                 }
                 PaginatedListFooter(
                     totalCount: model.padGames.count,
@@ -79,7 +85,8 @@ struct ControllersView: View {
             }
             .padding(.bottom, 8)
         }
-        .sheet(item: $editing, onDismiss: { selection = nil }) { game in PadGameSheet(game: game, model: model) }
+        .padding(.horizontal, 16)
+        .sheet(item: $editing, onDismiss: { selection = nil; model.refreshPerGameStates() }) { game in PadGameSheet(game: game, model: model) }
         .sheet(isPresented: $global) { PadGlobalSheet(model: model) }
         .onChange(of: search) { _, _ in page = 0 }
         .onChange(of: perPage) { _, _ in page = 0 }
@@ -130,63 +137,47 @@ struct PadOptionRows: View {
     private var xinputAbout: String {
         if asDualShock4 {
             return xinputChoice.wrappedValue == "rumble"
-                ? "For a game that shows PlayStation buttons through the DualShock 4 but rumbles only through "
-                  + "XInput: its rumble goes to the motors. No game played has vibrated through it: Crysis 2 "
-                  + "Remastered, played with it on 2026-10-22, sent XInput no rumble."
-                : "XInput gets nothing. A game that rumbles through the DualShock 4, as Mortal Kombat 11 does, "
-                  + "needs nothing more."
+                ? "Routes XInput rumble to motors while presenting a DualShock 4."
+                : "XInput receives nothing; game uses native DualShock 4 rumble."
         }
         switch choice(\.xinput).wrappedValue {
-        case "rumble": return "The pad stays itself, and a game that rumbles through XInput, such as Beast of "
-            + "Reincarnation, gets its rumble on the motors. For a game the Steam store lists for the DualSense."
-        case "pad": return "The pad itself is the game's XInput controller, with Sony's ids so the game can show "
-            + "PlayStation buttons; its rumble goes to the motors and the trigger effects below apply. For a game "
-            + "that reads nothing else. Steam Input must be off for the game."
-        default: return "XInput gets nothing of the pad."
+        case "rumble": return "Routes XInput rumble to motors while keeping DualSense identity."
+        case "pad": return "Exposes the pad as XInput with PlayStation prompts and triggers (turn Steam Input off)."
+        default: return "XInput receives nothing from the pad."
         }
     }
 
     var body: some View {
         Toggle(isOn: asDualShock4 ? .constant(true) : flag(\.bluetoothAsCable)) {
             label("Bluetooth as a cable", \.bluetoothAsCable,
-                  asDualShock4 ? "On while the pad is shown as a DualShock 4: the game sees a DualShock 4 on a cable."
-                  : "A DualSense or DualSense Edge on Bluetooth is shown to games as the same pad on a cable, so they "
-                  + "give it haptics and adaptive triggers as wired.")
+                  asDualShock4 ? "Always on while emulating a DualShock 4."
+                  : "Enables wired haptics and adaptive triggers over Bluetooth.")
         }
         .disabled(asDualShock4)
         Toggle(isOn: flag(\.fullMotorPower)) {
             label("Full motor power on the Edge", \.fullMotorPower,
-                  asDualShock4 ? "Shown as a DualShock 4, the game cannot set the motor power: a DualShock 4 has "
-                  + "none. This claims it at full for either pad."
-                  : "Sony's library claims a standard DualSense's motor power at full and never an Edge's, which then "
-                  + "keeps the reduction it stores; this claims it for the Edge too.")
+                  "Claims full motor power on DualSense Edge (matches standard DualSense).")
         }
         Toggle(isOn: asDualShock4 ? .constant(false) : flag(\.edgeAsDualSense)) {
-            label("Show the Edge as a standard DualSense", \.edgeAsDualSense,
-                  asDualShock4 ? "Off while the pad is shown as a DualShock 4: the game sees a DualShock 4, whichever "
-                  + "pad it is."
-                  : "For a game whose Sony library does not know the Edge. The game loses the Edge's back buttons and Fn.")
+            label("Show Edge as standard DualSense", \.edgeAsDualSense,
+                  asDualShock4 ? "Off while emulating a DualShock 4."
+                  : "For games whose Sony SDK does not recognize the DualSense Edge.")
         }
         .disabled(asDualShock4)
         if perGame {
             Toggle(isOn: flag(\.asDualShock4)) {
-                label("Show the pad as a DualShock 4", \.asDualShock4,
-                      "For a game whose controller code knows only the PS4 pad, such as Mortal Kombat 11, which "
-                      + "vibrates through it (played on 2026-10-22). The pad is shown to the game as a DualShock 4 "
-                      + "on a cable, over Bluetooth too.")
+                label("Show pad as DualShock 4", \.asDualShock4,
+                      "For games that only support a PS4 controller (wired over Bluetooth too).")
             }
         }
         Picker(selection: xinputChoice) {
             Text("Off").tag("off")
-            Text("Its rumble on the motors").tag("rumble")
-            if !asDualShock4 { Text("The pad as an XInput controller").tag("pad") }
+            Text("Rumble on motors").tag("rumble")
+            if !asDualShock4 { Text("Pad as XInput controller").tag("pad") }
         } label: { label("XInput", asDualShock4 ? \PadOptions.ds4XInputRumble : \PadOptions.xinput, xinputAbout) }
         Toggle(isOn: flag(\.rumbleHaptics)) {
-            label("Rumble on the haptic actuators", \.rumbleHaptics,
-                  "Over Bluetooth, a game's motor rumble played on the haptic actuators, as PlayStation games play theirs: the heavy "
-                  + "motor a deep 65 Hz on the left, the light one a finer 160 Hz on the right, at the haptics' "
-                  + "strength over Bluetooth below. Only while the game plays no haptics of its own; on a cable the "
-                  + "pad's own rumble plays. For an XInput game.")
+            label("Rumble on haptic actuators", \.rumbleHaptics,
+                  "Plays XInput motor rumble on haptic actuators over Bluetooth (65 Hz / 160 Hz).")
         }
     }
 }
@@ -508,16 +499,14 @@ struct PadGameSheet: View {
                     PadOptionRows(flag: flag, choice: trigger, own: isOwn, perGame: true)
                 } header: {
                     HStack(alignment: .center, spacing: 14) {
-                        PadCover(appid: game.appid, height: 96)
+                        PadCover(appid: game.appid, height: 64, iconURL: game.iconURL)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(game.name).font(.title3)
-                            Text("In blue, or marked with a dot, what is this game's own; the rest follows "
-                                 + (preset == nil ? "every game's." : "the suggested settings, then every game's."))
+                            Text(game.name).font(.title3.weight(.semibold))
+                            Text("Blue / dot = per-game override; everything else follows "
+                                 + (preset == nil ? "default settings." : "suggested settings, then defaults."))
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text(game.isSteam ? "They apply under NotProton, from the game's next start; the trigger effects while it "
-                                 + "runs. A CrossOver bottle does not tell the modules which game runs, so there every "
-                                 + "game's settings apply."
-                                 : (model.localProfileNotes[game.appid] ?? "Set this game's options to enable its profile for normal CrossOver launches. One configured game per bottle; fully quit the bottle before restarting the game."))
+                            Text(game.isSteam ? "Under NotProton, applies on next launch (trigger effects apply live). Normal CrossOver Steam launches use Default Settings."
+                                 : (model.localProfileNotes[game.appid] ?? "One configured local game per bottle; fully quit the bottle before restarting."))
                                 .font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -530,44 +519,31 @@ struct PadGameSheet: View {
                 PadTriggersSection(spec: trigger, flag: flag, own: isOwn) {
                     PadTryRow(tester: model.padTester, kind: .triggers, options: effective)
                 }
-                Section("About this game") {
+                Section("Diagnostics & Info") {
                     HStack {
                         Toggle("Diagnose this game", isOn: Binding(get: { model.pad.games[game.appid]?.diagnose == true },
                                                                    set: { model.setPadDiagnose(game, $0) }))
-                            .help("The Wine modules log what this game writes to the pad, the haptics' levels and delays, "
-                                  + "for this game alone, from its next start.")
+                            .help("Logs what this game writes to the pad on next start.")
                         Spacer()
-                        Button("It Vibrates…") { model.padVibrates(game) }
-                        Button("Share These Settings…") { model.padShare(game) }
-                        Button("Make a Report…") { model.padReport(game) }
-                    }
-                    Text("To report a problem: turn on Diagnose, play the moment that goes wrong, close the game, then "
-                         + "make a report and attach it to the issue that opens. The report names this game alone, and "
-                         + "your home folder is written ~.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("If these settings feel right, share them the same way: shared settings that a report backs "
-                         + "become this game's suggested ones for everyone.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("If it vibrates, say so the same way, once for each controller and connection you played: "
-                         + "a game's report that it vibrates adds it to the list of games played for vibration.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let preset {
-                            Text("Suggested: \(preset.options.summary.joined(separator: ", ")). \(preset.measured)")
+                        Menu("Report / Share…") {
+                            Button("Make a Report…") { model.padReport(game) }
+                            Button("Share These Settings…") { model.padShare(game) }
+                            Button("It Vibrates…") { model.padVibrates(game) }
                         }
-                        switch model.pad.games[game.appid]?.dualSense {
-                        case true?: Text("The Steam store lists it as supporting the DualSense.")
-                        case false?: Text("The Steam store does not list it as supporting the DualSense, so it gets the pad as an XInput controller.")
-                        case nil: Text(!game.isSteam ? "Local game; choose its controller options above."
-                                       : game.nonSteam ? "A game outside Steam's store: it gets every game's options until you give it its own."
-                                       : "Not asked of the Steam store yet.")
+                        .fixedSize()
+                    }
+                    Text("To report an issue: enable Diagnose → play → quit the game → Report / Share → Make a Report…")
+                        .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let preset {
+                            Text("Suggested: \(preset.options.summary.joined(separator: ", ")).")
                         }
                         let seen = (model.pad.games[game.appid]?.seen.keys.sorted() ?? []).map(\.label)
-                        if !seen.isEmpty { Text("Seen: " + seen.joined(separator: ", ") + ".") }
+                        if !seen.isEmpty { Text("Seen: " + seen.joined(separator: ", ")) }
                         Text(game.executable?.path ?? LocalGames.identityLabel(game.appid))
+                            .lineLimit(1).truncationMode(.middle)
                     }
                     .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .formStyle(.grouped)

@@ -34,6 +34,13 @@ enum Fans {
 
     /// Persistent exact executable opt-ins, shared with the privileged helper.
     static var selectionFile: URL { Paths.support.appendingPathComponent("fan-games.conf") }
+    /// Option file read by `mgf-fans`: when "1", fans ease back to macOS automatic
+    /// control while an opted-in game is in the background.
+    static var backgroundAutoFile: URL { Paths.support.appendingPathComponent("fan-background-auto") }
+
+    static func setBackgroundAuto(_ on: Bool) {
+        try? FileLock.atomicWrite(Data((on ? "1\n" : "0\n").utf8), to: backgroundAutoFile)
+    }
 
     struct SelectionFailure: LocalizedError {
         let message: String
@@ -61,6 +68,32 @@ enum Fans {
     }
 
     static func saveSelection(_ paths: Set<String>, replacing original: String) throws {
+        let lock: InstallLock
+        do {
+            lock = try InstallLock.acquireSync()
+        } catch {
+            throw SelectionFailure(message: "Could not lock fan selection settings: \(error.localizedDescription)")
+        }
+        defer { lock.release() }
+        try saveSelectionLocked(paths, replacing: original)
+    }
+
+    /// Atomic single-executable read-modify-write under one `InstallLock`.
+    static func setSelected(_ path: String, selected: Bool) throws {
+        let lock: InstallLock
+        do {
+            lock = try InstallLock.acquireSync()
+        } catch {
+            throw SelectionFailure(message: "Could not lock fan selection settings: \(error.localizedDescription)")
+        }
+        defer { lock.release() }
+        let original = try selectionText()
+        var paths = executablePaths(in: original)
+        if selected { paths.insert(path) } else { paths.remove(path) }
+        try saveSelectionLocked(paths, replacing: original)
+    }
+
+    private static func saveSelectionLocked(_ paths: Set<String>, replacing original: String) throws {
         guard try selectionText() == original else {
             throw SelectionFailure(message: "The selection file changed outside this dialog. Reopen Select Games to load the latest choices.")
         }
@@ -162,6 +195,9 @@ enum Fans {
     /// Describe a historical event, without claiming it is the current hardware state.
     static func reportSummary(_ line: String) -> String {
         let message = line.split(separator: " ", maxSplits: 2).last.map(String.init) ?? line
+        if message.contains("game in background: automatic on") {
+            return "Automatic control restored while game is in background."
+        }
         if message.contains("no requested game executable remains: automatic on")
             || message.contains("no game asks: automatic") {
             return "Automatic control restored; no opted-in game was running."

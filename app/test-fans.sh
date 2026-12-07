@@ -97,6 +97,18 @@ int main(void) {
   // Stuck forced state with Ftst == 0: write is refused and mode stays 1.
   mock_f0md = 1; mock_f1md = 3; mock_ftst = 0;
   assert(set_auto() == 0);
+
+  // Foreground / background PID matching.
+  GamePID tree[3] = {
+    { .pid = 100, .parent = 1, .sec = 1, .usec = 0 },
+    { .pid = 200, .parent = 100, .sec = 1, .usec = 0 },
+    { .pid = 300, .parent = 1, .sec = 1, .usec = 0 },
+  };
+  assert(pid_is_backgrounded(200, 0, tree, 3) == 0);   // unknown frontmost -> fail-safe foreground
+  assert(pid_is_backgrounded(200, 200, tree, 3) == 0); // exact match -> foreground
+  assert(pid_is_backgrounded(200, 100, tree, 3) == 0); // ancestor frontmost -> foreground
+  assert(pid_is_backgrounded(100, 200, tree, 3) == 0); // child frontmost -> foreground
+  assert(pid_is_backgrounded(200, 300, tree, 3) == 1); // unrelated app frontmost -> background
   return 0;
 }
 C
