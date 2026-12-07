@@ -1,0 +1,141 @@
+// The NotProton versions MacGameFix was tested with.
+//
+// MacGameFix's plugins, its rows in a game's launch options and its fixes for games on NotProton
+// lean on what NotProton does: the fields a row may carry, how a library or a Windows DLL gets
+// into a game, where its runners and its plugins folder are. A new NotProton can change any of
+// that, and then a plugin stops working until MacGameFix is updated. Most of it MacGameFix asks
+// NotProton itself, field by field (NotProtonRow.knows), and that stays: it is what decides
+// whether a plugin is offered. What that cannot tell is a NotProton nobody tried MacGameFix with.
+//
+// So the signed fixes catalog names the versions that were tried (notproton-versions.json):
+//
+//   oldest   the first NotProton MacGameFix's plugins are for; a plugin is not put into an
+//            older one (tooOld, and np_too_old in the installers), which is the one thing here
+//            that refuses
+//   newest   the last one MacGameFix was tested with
+//   notes    for a range of versions (from, and to when it has an end), a sentence to show: what
+//            a version broke and what to do, written when that is known
+//
+// and the window says how the installed NotProton stands to that, in Improvements, NotProton
+// plugins: tested, older than the first, newer than the last, or the note for it. For a newer
+// one it is said and nothing more: no plugin is held back, since a newer NotProton usually
+// works. An older one than the first gets no new plugin, and keeps the ones it has. Being in
+// the catalog, "newest" is raised and a note is added without a new app, as soon as a NotProton
+// release was tried.
+//
+// NotProton's version is its app's (CFBundleShortVersionString), or what its last install wrote
+// in its own folder (install-build.json) where the app is not in Applications. A build of one's
+// own carries a suffix ("1.2.9.4-plugins.1"): the numbers before it are what is compared.
+//
+// The table has a schema version, as notproton-rows.json has; a newer one than this app reads is
+// not used. A downloaded catalog from before the table existed has none: the app's own stands in.
+//
+// Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+enum NotProtonVersion {
+    /// The notproton-versions.json schema this app reads.
+    static let schema = 1
+
+    struct Table: Decodable {
+        let schema: Int
+        let oldest: String
+        let newest: String
+        let notes: [Note]?
+    }
+    struct Note: Decodable {
+        let from: String
+        let to: String?
+        let text: String
+    }
+
+    /// How the installed NotProton stands to the versions the catalog names.
+    enum Standing: Equatable {
+        case tested
+        case older(than: String)
+        case newer(than: String)
+        case noted(String)
+    }
+
+    /// The catalog's table, or the app's own where the catalog in use has none; nil when there
+    /// is none, or its schema is newer than this app reads.
+    static func table(in dir: URL = Catalog.active().dir) -> Table? {
+        // MACGAMEFIX_NOTPROTON_VERSIONS stands in for the catalog's in the tests.
+        let name = "notproton-versions.json"
+        let data: Data?
+        if let path = ProcessInfo.processInfo.environment["MACGAMEFIX_NOTPROTON_VERSIONS"] {
+            data = try? Data(contentsOf: URL(fileURLWithPath: path))
+        } else {
+            data = NotProtonPlugins.catalogAsset(name, in: dir)
+                ?? Bundle.main.resourceURL.flatMap { NotProtonPlugins.catalogAsset(name, in: $0) }
+        }
+        guard let data,
+              let table = try? JSONDecoder().decode(Table.self, from: data), table.schema <= schema else { return nil }
+        return table
+    }
+
+    /// The installed NotProton's version as it writes it; nil when there is none to read.
+    /// MGVF_NOTPROTON_VERSION answers for a test, as it does for the installers
+    /// (notproton-plugins.sh), and empty stands for a NotProton that says no version.
+    static func installed() -> String? {
+        if let forced = ProcessInfo.processInfo.environment["MGVF_NOTPROTON_VERSION"] { return forced.isEmpty ? nil : forced }
+        for app in ["/Applications/NotProton.app", Paths.home.appendingPathComponent("Applications/NotProton.app").path] {
+            let plist = URL(fileURLWithPath: app).appendingPathComponent("Contents/Info.plist")
+            if let version = NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String, !version.isEmpty {
+                return version
+            }
+        }
+        struct Build: Decodable { let version: String }
+        guard let data = try? Data(contentsOf: Engine.notproton.appendingPathComponent("install-build.json")),
+              let build = try? JSONDecoder().decode(Build.self, from: data), !build.version.isEmpty else { return nil }
+        return build.version
+    }
+
+    /// The numbers of a version, without what a build of one's own adds: "1.2.9.4-plugins.1" is 1.2.9.4.
+    static func numbers(_ version: String) -> String {
+        String(version.prefix { $0.isNumber || $0 == "." })
+    }
+
+    static func standing(_ version: String, _ table: Table) -> Standing {
+        let v = numbers(version)
+        func within(_ note: Note) -> Bool {
+            !Catalog.versionLess(v, numbers(note.from)) && !(note.to.map { Catalog.versionLess(numbers($0), v) } ?? false)
+        }
+        if let note = (table.notes ?? []).first(where: within) { return .noted(note.text) }
+        if Catalog.versionLess(v, numbers(table.oldest)) { return .older(than: table.oldest) }
+        if Catalog.versionLess(numbers(table.newest), v) { return .newer(than: table.newest) }
+        return .tested
+    }
+
+    /// What stops a plugin being put into a NotProton older than the first one the plugins are
+    /// for; nil where the installed one is not older, says no version, or there is no table.
+    /// Only a first install asks: what is installed already is kept up as before, so an update
+    /// of MacGameFix takes nothing away from a game that works. The installers ask the same
+    /// (np_too_old in notproton-plugins.sh).
+    static func tooOld() -> String? {
+        guard let version = installed(), !numbers(version).isEmpty, let table = table(),
+              case .older(let oldest) = standing(version, table) else { return nil }
+        return "NotProton \(version) is older than \(oldest), the first one MacGameFix's plugins work with. "
+            + "Update NotProton, then install. Nothing was changed."
+    }
+
+    /// What to say of the installed NotProton, and whether it wants the player's eye; nil where
+    /// NotProton is not in Steam, says no version, or the catalog has no table.
+    static func line() -> (text: String, warns: Bool)? {
+        guard FileManager.default.fileExists(atPath: Engine.notproton.path),
+              let version = installed(), !numbers(version).isEmpty, let table = table() else { return nil }
+        switch standing(version, table) {
+        case .tested:
+            return ("NotProton \(version): tested with MacGameFix.", false)
+        case .older(let oldest):
+            return ("NotProton \(version) is older than \(oldest), the first one these plugins are for. Update NotProton.", true)
+        case .newer(let newest):
+            return ("NotProton \(version) is newer than \(newest), the last one MacGameFix was tested with. "
+                    + "If a plugin stops working, look for an update of MacGameFix.", true)
+        case .noted(let text):
+            return ("NotProton \(version): \(text)", true)
+        }
+    }
+}
