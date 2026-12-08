@@ -46,6 +46,7 @@ enum Entry {
                 print("app | MacGameFix \(Catalog.appVersion)")
                 print("fixes | \(UpdateWords.catalog(Catalog.active().manifest?.version ?? 0))")
                 print("modules | \(UpdateWords.catalog(Catalog.active(.modules).manifest?.version ?? 0))")
+                print("plugins | \(UpdateWords.catalog(Catalog.active(.plugins).manifest?.version ?? 0))")
                 print("looks | \(settings.updatesOff ? "never" : settings.updateWords)")
                 print("looked | \(UpdateWords.looked(state.lastLook))")
                 let dir = Catalog.active().dir
@@ -70,8 +71,9 @@ enum Entry {
                 }
                 let parts = (offer.map { ["MacGameFix \($0.version)"] } ?? [])
                     + (state.waiting != nil ? ["new fixes"] : []) + (state.waitingModules != nil ? ["new Wine modules"] : [])
+                    + (state.waitingPlugins != nil ? ["new NotProton plugins"] : [])
                 guard !parts.isEmpty else { print("notice | none"); return 0 }
-                let step = UpdateWords.step(catalogsWait: state.waiting != nil || state.waitingModules != nil,
+                let step = UpdateWords.step(catalogsWait: state.catalogsWait,
                                             appReady: ready != nil, appCannot: cannot != nil)
                 print("notice | \(UpdateWords.notice(step, parts: parts, ready: ready))")
                 print("button | \(step.rawValue)")
@@ -291,7 +293,7 @@ enum Entry {
         }
         if let source = value("--update-from") {
             let key = value("--pubkey") ?? Updater.publicKey
-            let kind: CatalogKind = value("--kind") == "modules" ? .modules : .fixes
+            let kind = CatalogKind(rawValue: value("--kind") ?? "fixes") ?? .fixes
             wait {
                 do {
                     print(try await Updater.update(kind, from: URL(fileURLWithPath: source), publicKey: key))

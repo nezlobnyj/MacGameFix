@@ -104,6 +104,8 @@ struct AutoSettings: Codable {
     var testingFixes = false
     /// Each NotProton game's compiled shaders are kept whole (ShaderCache.swift).
     var shaderCache = true
+    /// The notice above the tabs that NotProton's plugins are not installed was sent away.
+    var pluginsNoticeOff = false
     /// Limit unfocused CrossOver/NotProton games' Metal FPS and optionally move CPU to E-cores.
     var backgroundLimit = false
     var backgroundLimitFPS = 10
@@ -147,6 +149,7 @@ struct AutoSettings: Codable {
         awdlExcludedGames = try c.decodeOrDefault(.awdlExcludedGames, awdlExcludedGames)
         testingFixes = try c.decodeOrDefault(.testingFixes, testingFixes)
         shaderCache = try c.decodeOrDefault(.shaderCache, shaderCache)
+        pluginsNoticeOff = try c.decodeOrDefault(.pluginsNoticeOff, pluginsNoticeOff)
         backgroundLimit = try c.decodeOrDefault(.backgroundLimit, backgroundLimit)
         backgroundLimitFPS = try c.decodeOrDefault(.backgroundLimitFPS, backgroundLimitFPS)
         backgroundLimitECores = try c.decodeOrDefault(.backgroundLimitECores, backgroundLimitECores)

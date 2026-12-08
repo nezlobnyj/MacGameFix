@@ -132,7 +132,7 @@ enum CrossOverPlugins {
             }
         }
 
-        for codec in ["libgstopus.dylib", "libgstvpx.dylib"] {
+        for codec in ["libgstopus.dylib", "libgstvpx.dylib", "libgstlibav.dylib"] {
             let src = catalog.appendingPathComponent(codec)
             if fm.fileExists(atPath: src.path) {
                 try copyIfChanged(from: src, to: codecsDir.appendingPathComponent(codec))

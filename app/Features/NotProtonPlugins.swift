@@ -7,10 +7,19 @@
 //   55-d3dmetal-notifier.conf  D3DMetal video crash fix  d3dmetal-notifier.dylib
 //   60-red-dead-online.conf    Red Dead Online           tcp-noopt.dylib, RDR2 and RDO only
 //
-// and two of MacGameFix's own, kept the same way:
+// and three of MacGameFix's own, kept the same way:
 //
 //   mgf-controls.conf          DualSense controllers     mgf-controls.dylib (fixes/controls)
 //   mgf-shaders.conf           Shader cache              mgf-shaders.dylib (notproton-plugins/mgf-shaders.c)
+//   45-opus-vp9.conf           Video codecs              libgstopus.dylib, libgstvpx.dylib, libgstlibav.dylib
+//
+// A CATALOG OF THEIR OWN. What each row says is data, fixes/notproton-plugins.json, and it
+// travels with every file a row brings in the plugins catalog (CatalogKind.plugins: plugins.zip,
+// plugins.json and plugins.json.sig in a release), apart from the game fixes' and the Wine
+// modules'. A changed row, a rebuilt library or a new plugin reaches an installed app with no
+// new MacGameFix. Each plugin has a version of its own, recorded when it is put in, and says
+// which NotProton versions and CrossOver builds that build is made for (WorksWith): a build
+// can stop fitting a later NotProton, and then it is not offered there.
 //
 // They carry NotProton's own file names, so a NotProton that installs the same plugins writes
 // the same files rather than a second copy: NotProton refuses an id two files declare, and
@@ -27,14 +36,15 @@
 // page opens, and NotProton's app lists it and deletes from it. What was installed is noted in
 // MacGameFix's own folder (notproton-plugins.installed), and from then on the agent's pass and
 // the window's scan keep those plugins current with Steam open or not, as before: a row that
-// changed, a library a newer MacGameFix carries. A plugin whose row is gone from NotProton's
+// changed, a library a newer plugins catalog carries. A plugin whose row is gone from NotProton's
 // folder was deleted there (NotProton's Plugins page moves the row and its library to the
 // Trash): it leaves the note and is not put back until the player installs again. Until
 // 2026-11-28 every pass wrote whatever was missing, so a plugin deleted in NotProton came back
 // at the next one. A Mac with no note yet starts with the plugins it already has.
 //
 // "Engine fixes" is one more, kept the same way but written by the catalog's own script
-// (fixes/notproton-every-game.sh), since every game's installer writes that row too.
+// (fixes/notproton-every-game.sh), since every game's installer writes that row too. So are the
+// game fixes laid down before their games (GameFixesAhead, fixes/notproton-game-fixes-ahead.sh).
 //
 // Part of MacGameFix -- https://github.com/MathiasKowoll/MacGameFix
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -64,10 +74,15 @@ enum NotProtonHost {
 }
 
 enum NotProtonPlugins {
-    struct Plugin {
+    struct Plugin: Decodable {
         let name: String
         let file: String
         let id: String
+        /// The plugin's own version, raised when its row or one of its files changes
+        /// (tools/plugin-versions.py refuses a build where one changed and the version did not).
+        let version: String
+        /// What this version changed, in a line; empty for a first version.
+        let changes: String
         let group: String
         let label: String
         let description: String
@@ -82,6 +97,88 @@ enum NotProtonPlugins {
         var improves: [String] = []
         var companion: Companion? = nil
         var codecs: Codecs? = nil
+        /// What this build of the plugin is made for (WorksWith); nil where nothing is said.
+        var worksWith: WorksWith? = nil
+
+        private enum Keys: String, CodingKey {
+            case name, file, id, version, changes, group, label, description, library, fields, rest, neededFor, improves, companion, codecs, worksWith
+        }
+        // What a definition leaves out is empty: most rows have no games, no variant, no decoders.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            name = try c.decode(String.self, forKey: .name)
+            file = try c.decode(String.self, forKey: .file)
+            id = try c.decode(String.self, forKey: .id)
+            version = try c.decode(String.self, forKey: .version)
+            changes = try c.decodeIfPresent(String.self, forKey: .changes) ?? ""
+            group = try c.decode(String.self, forKey: .group)
+            label = try c.decode(String.self, forKey: .label)
+            description = try c.decode(String.self, forKey: .description)
+            library = try c.decodeIfPresent(String.self, forKey: .library)
+            fields = try c.decodeIfPresent([String].self, forKey: .fields) ?? []
+            rest = try c.decodeIfPresent([String].self, forKey: .rest) ?? []
+            neededFor = try c.decodeIfPresent([String].self, forKey: .neededFor) ?? []
+            improves = try c.decodeIfPresent([String].self, forKey: .improves) ?? []
+            companion = try c.decodeIfPresent(Companion.self, forKey: .companion)
+            codecs = try c.decodeIfPresent(Codecs.self, forKey: .codecs)
+            worksWith = try c.decodeIfPresent(WorksWith.self, forKey: .worksWith)
+        }
+    }
+
+    /// Where a build of a plugin works: a library is compiled against one NotProton's plugin
+    /// host and one CrossOver's Wine, so the same plugin can need a build for each (the user,
+    /// 2026-12-08: mark each plugin with the NotProton and CrossOver versions it works on).
+    ///
+    /// `notproton` is a range a build is kept to, for a build that is not for every NotProton
+    /// the plugins are for (notproton-versions.json's "oldest" and later, which is what a build
+    /// without a range is for): it is not put into a NotProton before `from` or after `to`, and
+    /// where the definitions have several builds of one plugin the app takes the newest whose
+    /// range holds the NotProton in Steam. `to` is set only once a later NotProton is known to
+    /// break the build. What such a build finds already in NotProton stays as it is.
+    ///
+    /// `crossover` says which CrossOver builds it is made for, in the window and the report; what
+    /// keeps a row from a tool is still its own "tools" lines, and for the DualSense controllers
+    /// the checks' table (ControlsChecks), which is also what the window says for them.
+    struct WorksWith: Decodable {
+        struct Range: Decodable {
+            let from: String?
+            let to: String?
+        }
+        let notproton: Range?
+        let crossover: [String]?
+
+        /// Why this build is not for NotProton `version`, or nil when it is. A NotProton that
+        /// says no version is not refused, as with the minimum (NotProtonVersion.tooOld).
+        func refuses(_ version: String?) -> String? {
+            guard let range = notproton, let version, case let v = NotProtonVersion.numbers(version), !v.isEmpty else { return nil }
+            let outside = (range.from.map { Catalog.versionLess(v, $0) } ?? false) || (range.to.map { Catalog.versionLess($0, v) } ?? false)
+            return outside ? "made for NotProton \(WorksWith.span(range.from, range.to)), and this one is \(version)" : nil
+        }
+
+        static func span(_ from: String?, _ to: String?) -> String {
+            switch (from, to) {
+            case let (from?, to?): return from == to ? from : "\(from) to \(to)"
+            case let (from?, nil): return "\(from) and later"
+            case let (nil, to?): return "\(to) and earlier"
+            default: return ""
+            }
+        }
+
+        /// "NotProton 1.3.0 and later; CrossOver 26.3 and 27.0.0.41303": what the window says
+        /// under a plugin's name. `oldest` is the first NotProton the plugins are for, for a
+        /// build with no range of its own; `checked` stands in for `crossover` where a table
+        /// says more (the controls' checks).
+        static func words(_ works: WorksWith?, oldest: String?, checked: String? = nil) -> String {
+            var parts: [String] = []
+            let span = span(works?.notproton?.from ?? oldest, works?.notproton?.to)
+            if !span.isEmpty { parts.append("NotProton \(span)") }
+            if let checked, !checked.isEmpty {
+                parts.append("CrossOver \(checked)")
+            } else if let crossover = works?.crossover, !crossover.isEmpty {
+                parts.append("CrossOver " + ListFormatter.localizedString(byJoining: crossover))
+            }
+            return parts.joined(separator: "; ")
+        }
     }
 
     /// GStreamer plugins a row brings: decoders CrossOver does not ship, built by
@@ -91,7 +188,7 @@ enum NotProtonPlugins {
     /// host. One folder for all of them because a game with two such rows on gets one
     /// GST_PLUGIN_PATH, and it has to hold both rows' files. Adding a decoder is a line in
     /// build-gst-codecs.sh and a file name here: fixes/gst-codecs/README.md says how.
-    struct Codecs {
+    struct Codecs: Decodable {
         static let folder = "mgf-gstreamer"
         static let env = "env = GST_PLUGIN_PATH=~/Library/Application Support/notproton/plugins/\(folder)"
         /// The decoders' licences and sources, put beside them: libopus's and libvpx's ask for
@@ -106,7 +203,7 @@ enum NotProtonPlugins {
     /// A runner variant a plugin's row brings: a file of MacGameFix's laid over a copy of the
     /// runner, for a game with the row on. NotProton builds that copy itself and leaves its
     /// runner as it was; on a tool the variant has nothing for, the row runs without it.
-    struct Companion {
+    struct Companion: Decodable {
         /// The variant's id, and its file in NotProton's variants folder (<id>.conf).
         let variant: String
         let variantLabel: String
@@ -123,16 +220,14 @@ enum NotProtonPlugins {
     static let mark = "MacGameFix"
     static var host: URL { Engine.notproton.appendingPathComponent("plugin-host.dylib") }
 
-    static func catalogAsset(_ name: String, in dir: URL = Catalog.active(.fixes).dir) -> Data? {
-        Updater.loadVerifiedCatalog(dir: dir, kind: .fixes, assetFilter: { $0 == name })?.files[name]
+    static func catalogAsset(_ name: String, in dir: URL = Catalog.active(.plugins).dir) -> Data? {
+        Updater.loadVerifiedCatalog(dir: dir, kind: .plugins, assetFilter: { $0 == name })?.files[name]
+            ?? Updater.loadVerifiedCatalog(dir: dir, kind: .fixes, assetFilter: { $0 == name })?.files[name]
     }
 
-    /// Where a plugin's library comes from: the fixes catalog in use, which the libraries are part of
-    /// (fixes/build-plugins.sh), so a newer catalog brings a newer library with no new app. A catalog
-    /// from before they were part of it has none: then the app's own copy, which its bundle always
-    /// has. Until 2026-11-28 they were built into the bundle alone, in a folder of their own.
+    /// Where a plugin's file comes from: the plugins catalog in use, falling back to the app bundle.
     static func carried(_ library: String) -> Data? {
-        let active = Catalog.active(.fixes).dir
+        let active = Catalog.active(.plugins).dir
         if let data = catalogAsset(library, in: active) { return data }
         guard let bundled = Bundle.main.resourceURL, bundled.canonicalPath != active.canonicalPath else { return nil }
         return catalogAsset(library, in: bundled)
@@ -173,9 +268,9 @@ enum NotProtonPlugins {
     ///   Wine's winedevice.exe that first asks for NotProton's plugin loader. NotProton applies it
     ///   on the FEX tool and runs the row without it on the others. Played that way, with NotProton's files as they are,
     ///   2026-12-01: Crysis 3 Remastered over Bluetooth, control and vibration.
-    /// - Opus and VP8/VP9 videos: CrossOver's GStreamer has no Opus and no VP8 decoder (VP9 it
-    ///   decodes itself, with VideoToolbox), so winegstreamer finds none for a video that uses
-    ///   them. The row brings GStreamer's own two plugins (libgstopus, libgstvpx, built from
+    /// - Video codecs (once "Opus and VP8/VP9 videos"): CrossOver's GStreamer has no Opus and
+    ///   no VP8 decoder (VP9 it decodes itself, with VideoToolbox), so winegstreamer finds none
+    ///   for a video that uses them. The row brings GStreamer's own two plugins (libgstopus, libgstvpx, built from
     ///   GStreamer 1.28.4's sources with libopus and libvpx inside, fixes/build-gst-codecs.sh)
     ///   and points GStreamer at their folder. The row and the two games it names are NotProton's
     ///   creator's (his file 45-opus-vp9.conf, 2026-12-05), made with his own build of the two
@@ -186,72 +281,75 @@ enum NotProtonPlugins {
     ///   two games alone (apps); ours is in every game's options, off until the player turns
     ///   it on, and names the two as the games it is known to help (improves): which other
     ///   game's videos want these decoders nobody can list.
+    ///   Since 2026-12-07 it also brings libgstlibav: GStreamer's FFmpeg plugin with an LGPL
+    ///   FFmpeg 8.1.4 inside that has only the Windows Media decoders (VC-1, WMV 7/8/9, WMA
+    ///   1/2/Pro/Lossless/Voice), which CrossOver's GStreamer has none of. It decodes WMV 7, 8
+    ///   and 9 with WMA 1 and 2 in the Preview 41303 runner's GStreamer, both architectures,
+    ///   among them two of NINJA GAIDEN 3's own videos (check.sh). The games with Windows Media
+    ///   videos have MacGameFix's own reader (mgvf-asf-reader.dll) today; each one is named
+    ///   here once it is played with this row and without that reader. The row keeps its id
+    ///   and file, so a game that had it on keeps it on.
+    ///   Its label is "Video codecs" and its sentence lists the codecs it brings (2026-12-07).
+    ///   MacGameFix switches it on for every Steam game on a tool it is for (RowsByGame), the
+    ///   user's decision of 2026-12-07: a game whose videos want one of these decoders then
+    ///   plays them without being named first. The fixes that carry MacGameFix's own reader
+    ///   leave it out where this row is on (game-fix-row.sh, gfr_codecs_drop).
     /// - Shaders kept whole: ShaderCache.swift's work, done by the game as it starts (mgf-shaders.c):
     ///   the first process of a start clones the latest full Metal cache file over the others while
     ///   none is held, so the game gets them all whatever file it takes. The agent still does it
     ///   after a game closes, for every game; the row is for a game that should not wait for that,
     ///   or a Mac without the agent. It names Ori and Phantom Blade Zero to NotProton (improves),
     ///   whose starts are the ones the split cache costs most.
-    static let all: [Plugin] = [
-        Plugin(
-            name: "Unreal video", file: "40-unreal-video.conf", id: "NOTPROTON_UNREAL_VIDEO",
-            group: "MacGameFix / Game fixes", label: "Unreal Engine videos",
-            description: "Some Unreal Engine 4 and 5 games show a black screen with sound where their videos should be.",
-            library: nil, fields: ["patch"],
-            rest: [
-                "on = 1",
-                "patch = winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 48 8b 4c 24 ?? 48 8d 15 ?? ?? ?? ?? ff 15 ?? ?? ?? ?? 85 c0 75=eb | 31 d2 e8 ?? ?? ?? ?? 48 8d 15 ?? ?? ?? ?? 48 8b 4c 24 ?? ff 15 ?? ?? ?? ?? 48 8b ?? ?? 85 c0 89 ?? 48 8b ?? ?? 75=eb | 31 d2 e8 ?? ?? ?? ?? 48 8d 15 ?? ?? ?? ?? 48 8b 4c 24 ?? ff 15 ?? ?? ?? ?? 89 c2 89 ?? 85 d2 48 8b ?? ?? 48 8b ?? ?? 75=eb",
-                "patch = winegstreamer.dll/x86_64: 48 8b 0b 48 8b 01 48 8b 15 ?? ?? ?? ?? 41 b8 01=00 00 00 00 ff 90 a8 00 00 00 85 c0 0f 88 ?? ?? ?? ?? 48 8b 0b 48 8b 01 48 8b 15 ?? ?? ?? ?? 41 b8 01=00 00 00 00 ff 90 a8 00 00 00 | 48 8b ?? ?? 41 b8 01=00 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8b 01 ff 90 a8 00 00 00 85 c0 89 ?? 0f 88 ?? ?? ?? ?? 48 8b ?? ?? 41 b8 01=00 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8b 01 ff 90 a8 00 00 00",
-                "patch = winegstreamer.dll/arm64: 7f=ff 01=07 0a=00 eb=f1 00 01 49 fa ?? ?? ?? 54 ?? ?? ?? 39 ?? ?? ?? 36 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 40 00 80 52 e4 03 00 91 e5 03 1f aa",
-                "patch = winegstreamer.dll/arm64: 22=02 00 80 52 60 01 3f d6 ?? ?? ?? 37 ?? ?? ?? f8 ?? ?? ?? ?? ?? ?? ?? ?? 08 00 40 f9 0b 55 40 f9 ?? ?? ?? f9 00 01 3f d6 ?? ?? ?? ?? ?? ?? ?? ?? 22=02 00 80 52 60 01 3f d6",
-            ]),
-        Plugin(
-            name: "D3DMetal freeze", file: "50-d3dmetal-freeze.conf", id: "NOTPROTON_D3DMETAL_NODEGUARD",
-            group: "MacGameFix / Graphics", label: "D3DMetal freeze fix",
-            description: "Some games freeze on versions of D3DMetal that are older than 4.0 Beta 3. Titles include Town to City, Life is Strange and FATAL FURY: City of the Wolves.",
-            library: "d3dmetal-freeze.dylib", fields: [], rest: ["on = 1", "inject = 1"]),
-        Plugin(
-            name: "D3DMetal video crash", file: "55-d3dmetal-notifier.conf", id: "NOTPROTON_D3DMETAL_NOTIFIER",
-            group: "MacGameFix / Graphics", label: "D3DMetal video crash fix",
-            description: "Some games crash when a video starts on versions of D3DMetal that are older than 4.0 Beta 3.",
-            library: "d3dmetal-notifier.dylib", fields: [], rest: ["on = 1", "inject = 1"]),
-        Plugin(
-            name: "Red Dead Online", file: "60-red-dead-online.conf", id: "NOTPROTON_TCP_NOOPT",
-            group: "MacGameFix / Game fixes", label: "Red Dead Online",
-            description: "Red Dead Online can't connect to Rockstar's servers.",
-            library: "tcp-noopt.dylib", fields: ["apps"],
-            rest: ["on = 1", "inject = 1", "apps = 1174180", "apps = 1404210"],
-            improves: ["1174180 Red Dead Online can't connect to Rockstar's servers.",
-                       "1404210 Red Dead Online can't connect to Rockstar's servers."]),
-        Plugin(
-            name: "DualSense controllers", file: "mgf-controls.conf", id: "NOTPROTON_MGF_CONTROLS",
-            group: "MacGameFix / Controllers", label: "DualSense controllers",
-            description: "DualSense haptics and adaptive triggers do not work properly.",
-            library: "mgf-controls.dylib", fields: [],
-            rest: ["on = 1", "inject = 1", "tools = notproton-fex-rosetta*", "tools = notproton-fex-41303"],
-            companion: Companion(
-                variant: "mgf-controls-fex", variantLabel: "DualSense controllers on FEX", slot: "Controller drivers",
-                builds: ["27.0.0.41303-fex"],
-                program: "mgf-winedevice-fex.exe", folder: "controls-fex", lands: "aarch64-windows/winedevice.exe")),
-        Plugin(
-            name: "Shaders kept whole", file: "mgf-shaders.conf", id: "NOTPROTON_MGF_SHADERS",
-            group: "MacGameFix / Performance", label: "Shader cache",
-            description: "The game compiles shaders again at every start, which makes it slow to load and stutter.",
-            library: "mgf-shaders.dylib", fields: [],
-            rest: ["on = 1", "inject = 1"],
-            improves: ["387290 The game recompiles its shaders each time it is launched.",
-                       "1057090 The game stutters.",
-                       "4115450 The game recompiles its shaders each time it is launched."]),
-        Plugin(
-            name: "Opus and VP8/VP9 videos", file: "45-opus-vp9.conf", id: "NOTPROTON_OPUS_VP9",
-            group: "MacGameFix / Game fixes", label: "Opus, VP8 and VP9 videos",
-            description: "Videos with Opus sound or VP8 picture do not play.",
-            library: nil, fields: [],
-            rest: [Codecs.env, "tools = notproton-fex*", "tools = notproton-preview*"],
-            improves: ["631510 The game's videos do not play.",
-                       "3960600 The game's videos do not play."],
-            codecs: Codecs(files: ["libgstopus.dylib", "libgstvpx.dylib"])),
-    ]
+    /// The definitions are data, fixes/notproton-plugins.json, carried in the plugins catalog: a
+    /// row's text, its files and its own version. They were this array, compiled in, until
+    /// 2026-12-08, so a changed row or a new plugin needed a new MacGameFix (the user,
+    /// 2026-12-08: the plugins are to be updated as the catalog is, and versioned one by one).
+    /// What the app does with a row by its id (the controls' tools, the variant, what makes a
+    /// row unworkable) is still code here.
+    struct Definitions: Decodable {
+        let schema: Int
+        let plugins: [Plugin]
+    }
+    /// The newest definitions' layout this app reads.
+    static let schema = 1
+    static let definitions = "notproton-plugins.json"
+
+    static func read(in dir: URL) -> [Plugin]? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(definitions)),
+              let table = try? JSONDecoder().decode(Definitions.self, from: data), table.schema <= schema else { return nil }
+        return table.plugins
+    }
+
+    private static let reading = NSLock()
+    private static var kept: (key: String, plugins: [Plugin])?
+
+    /// The plugins of the catalog in use; the app's own where that one's cannot be read, and
+    /// none where neither can. Read once for each catalog and each NotProton.
+    static var all: [Plugin] {
+        let active = Catalog.active(.plugins)
+        let notproton = NotProtonVersion.installed()
+        let key = "\(active.dir.path)#\(active.manifest?.version ?? 0)#\(notproton ?? "")"
+        return reading.withLock {
+            if let kept, kept.key == key { return kept.plugins }
+            let dirs = [active.dir] + (Bundle.main.resourceURL.map { [$0] } ?? [])
+            let plugins = chosen(dirs.lazy.compactMap { NotProtonPlugins.read(in: $0) }.first ?? [], for: notproton)
+            kept = (key, plugins)
+            return plugins
+        }
+    }
+
+    /// One build of each plugin, in the definitions' order: where they have several builds of
+    /// one id, the newest that is for this NotProton (WorksWith), and the newest of all where
+    /// none is, which then reads as not offered and says for which NotProton it is made.
+    static func chosen(_ builds: [Plugin], for notproton: String?) -> [Plugin] {
+        var order: [String] = [], best: [String: Plugin] = [:]
+        for p in builds {
+            guard let now = best[p.id] else { order.append(p.id); best[p.id] = p; continue }
+            let fits = p.worksWith?.refuses(notproton) == nil, nowFits = now.worksWith?.refuses(notproton) == nil
+            if fits != nowFits ? fits : Catalog.versionLess(now.version, p.version) { best[p.id] = p }
+        }
+        return order.compactMap { best[$0] }
+    }
 
     /// A row's lines for a NotProton that does not read a patch's architecture: the x86_64
     /// patches without their tag, as they were written before the tag existed, and no others.
@@ -363,6 +461,7 @@ enum NotProtonPlugins {
 
     /// Why a plugin cannot work with the NotProton on this Mac, or nil when it can.
     static func unworkable(_ p: Plugin) -> String? {
+        if let why = p.worksWith?.refuses(NotProtonVersion.installed()) { return why }
         if let field = (p.fields + (p.library == nil ? [] : ["inject"])).first(where: { !NotProtonRow.knows($0) }) {
             return "the NotProton in Steam does not read \(field)"
         }
@@ -387,6 +486,9 @@ enum NotProtonPlugins {
     /// it could not work (the pass that finds it can again puts it back).
     struct Installed {
         var waiting: [String: Bool] = [:]
+        /// The version of each plugin as it was last put in place; none for one that waits, and
+        /// none on a Mac whose note is from before the plugins had versions.
+        var versions: [String: String] = [:]
         static var file: URL { Paths.support.appendingPathComponent("notproton-plugins.installed") }
 
         /// nil when nothing was ever noted on this Mac.
@@ -396,7 +498,11 @@ enum NotProtonPlugins {
             for line in text.split(separator: "\n") {
                 let words = line.split(separator: " ")
                 guard let id = words.first else { continue }
-                list.waiting[String(id)] = words.dropFirst().first == "waiting"
+                // "<id>", "<id> waiting" or "<id> <version>": an app from before the versions reads
+                // the last as installed and not waiting, which it is.
+                let second = words.dropFirst().first.map(String.init)
+                list.waiting[String(id)] = second == "waiting"
+                if let second, second != "waiting" { list.versions[String(id)] = second }
             }
             return list
         }
@@ -409,7 +515,9 @@ enum NotProtonPlugins {
         }
 
         func save() {
-            let text = waiting.keys.sorted().map { waiting[$0] == true ? "\($0) waiting" : $0 }.joined(separator: "\n")
+            let text = waiting.keys.sorted().map { id in
+                waiting[id] == true ? "\(id) waiting" : versions[id].map { "\(id) \($0)" } ?? id
+            }.joined(separator: "\n")
             try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
             try? (text + "\n").write(to: Installed.file, atomically: true, encoding: .utf8)
         }
@@ -449,10 +557,68 @@ enum NotProtonPlugins {
     }
 
     /// Each plugin's id, label and state; nil when there is no NotProton in Steam.
+    /// What the section's one button does, and the notice's above the tabs. Install All while a
+    /// plugin is not installed, which also brings the installed ones up to date; Update All when
+    /// the installed ones alone are behind; none when all is as it should be. Its words were
+    /// "Put in Place" at the foot of the list, which did not say an update (the user, 2026-12-08).
+    enum Step: String { case install = "Install All", update = "Update All", nothing = "none" }
+
+    static func step(_ states: [State]) -> Step {
+        if states.contains(.notInstalled) { return .install }
+        return states.contains(.behind) ? .update : .nothing
+    }
+
+    /// Nothing of MacGameFix's is in NotProton yet and something can be: the notice above the tabs.
+    static func noneYet(_ states: [State]) -> Bool {
+        states.contains(.notInstalled) && !states.contains { $0 == .inPlace || $0 == .behind }
+    }
+
+    /// The line beside the button: how the plugins stand, and what an install wants first.
+    static func standing(_ states: [State]) -> String {
+        let missing = states.filter { $0 == .notInstalled }.count
+        let behind = states.filter { $0 == .behind }.count
+        if noneYet(states) { return "Not installed yet. Quit Steam and NotProton first." }
+        if missing > 0 { return "\(missing) not installed. Quit Steam and NotProton first." }
+        if behind > 0 { return behind == 1 ? "1 has an update." : "\(behind) have an update." }
+        if !states.contains(.inPlace) { return "None can be installed here." }
+        // Some are not offered on this NotProton, or another plugin file has them: not "all".
+        return states.allSatisfy { $0 == .inPlace } ? "All installed and up to date." : "The installed ones are up to date."
+    }
+
     static func states() -> [(id: String, label: String, state: State)]? {
         guard FileManager.default.fileExists(atPath: Engine.notproton.path) else { return nil }
         let list = Installed.load() ?? Installed.found()
-        return all.map { ($0.id, $0.label, state($0, list)) } + [(EveryGameRows.id, EveryGameRows.label, EveryGameRows.state())]
+        return all.map { ($0.id, $0.label, state($0, list)) } + [(EveryGameRows.id, EveryGameRows.label, EveryGameRows.state()),
+                                                                 (GameFixesAhead.id, GameFixesAhead.label, GameFixesAhead.state())]
+    }
+
+    /// Each plugin's own version: the one this catalog carries, the one last put in place where
+    /// the note has it, and what the carried one changed. Engine fixes has none of its own: its
+    /// row and library are the fixes catalog's, which every game's installer writes too.
+    static func versions() -> [String: (carried: String, installed: String?, changes: String, works: String, present: Bool)] {
+        let list = Installed.load() ?? Installed.found()
+        let oldest = NotProtonVersion.table()?.oldest
+        return Dictionary(uniqueKeysWithValues: all.map { p in
+            // The controls say where their checks passed, which is more than a list of builds.
+            let works = WorksWith.words(p.worksWith, oldest: oldest, checked: p.id == ControlsRow.id ? ControlsChecks.summary() : nil)
+            // `present`: its row is in NotProton's folder and is ours, whatever its state reads.
+            return (p.id, (p.version, list.versions[p.id], p.changes, works, mine(p)))
+        })
+    }
+
+    /// What the window says beside a plugin's state: its version, or from which to which an
+    /// update goes. Nothing for a plugin without a version of its own.
+    static func versionWords(_ id: String, _ state: State, in versions: [String: (carried: String, installed: String?, changes: String, works: String, present: Bool)]) -> String {
+        guard let v = versions[id] else { return "" }
+        switch state {
+        case .behind:
+            if let installed = v.installed, installed != v.carried { return "\(installed) → \(v.carried)" }
+            return v.carried
+        case .inPlace, .notInstalled: return v.carried
+        // One that cannot work here and is in NotProton all the same: the version that is there.
+        case .unworkable: return v.present ? v.installed ?? "" : ""
+        case .foreign: return ""
+        }
     }
 
     /// The rows in NotProton's folder, everyone's, of the most it reads (NotProtonRow.maxRows).
@@ -465,12 +631,30 @@ enum NotProtonPlugins {
         return (NotProtonVersion.line().map { $0.text + "\n" } ?? "") + states.map { _, label, state in
             switch state {
             case .inPlace: return "\(label): in place"
-            case .behind: return "\(label): not in place yet"
+            case .behind: return "\(label): update available"
             case .notInstalled: return "\(label): not installed"
             case .unworkable(let why): return "\(label): not offered, \(why)"
             case .foreign: return "\(label): another plugin file has it"
             }
-        }.joined(separator: "\n") + "\nrows: \(rows()) of \(NotProtonRow.maxRows)"
+        }.joined(separator: "\n")
+            + "\n" + versionLines(states)
+            + "\nbutton: \(step(states.map(\.state)).rawValue), \(standing(states.map(\.state)))"
+            + "\nrows: \(rows()) of \(NotProtonRow.maxRows)"
+    }
+
+    /// One line per plugin with a version of its own, for --plugins-report: the catalog the
+    /// plugins come from, then "version | <label> | <what the window says>".
+    static func versionLines(_ states: [(id: String, label: String, state: State)]) -> String {
+        let versions = versions()
+        return (["plugins catalog: \(Catalog.active(.plugins).manifest?.version ?? 0)"]
+            + states.compactMap { id, label, state in
+                let words = versionWords(id, state, in: versions)
+                return words.isEmpty ? nil : "version | \(label) | \(words)"
+            }
+            + states.compactMap { id, label, _ in
+                guard let works = versions[id]?.works, !works.isEmpty else { return nil }
+                return "works with | \(label) | \(works)"
+            }).joined(separator: "\n")
     }
 
     /// What to say, with nothing changed, while Steam or NotProton is open; nil when both are closed.
@@ -487,7 +671,7 @@ enum NotProtonPlugins {
     /// (NotProtonVersion.tooOld). What was done, and whether it was refused.
     static func install(only id: String? = nil) -> (said: [String], refused: Bool) {
         guard FileManager.default.fileExists(atPath: Engine.notproton.path) else { return ([], false) }
-        if let id, id != EveryGameRows.id, !all.contains(where: { $0.id == id }) {
+        if let id, id != EveryGameRows.id, id != GameFixesAhead.id, !all.contains(where: { $0.id == id }) {
             return (["\(id) is no plugin of MacGameFix's."], true)
         }
         var list = Installed.load() ?? Installed.found()
@@ -495,7 +679,8 @@ enum NotProtonPlugins {
             (id == nil || $0.id == id) && (list.waiting[$0.id] == nil || (!mine($0) && list.waiting[$0.id] == false))
         }
         let rows: State = id == nil || id == EveryGameRows.id ? EveryGameRows.state() : .inPlace
-        if !fresh.isEmpty || rows == .notInstalled {
+        let ahead: State = id == nil || id == GameFixesAhead.id ? GameFixesAhead.state() : .inPlace
+        if !fresh.isEmpty || rows == .notInstalled || ahead == .notInstalled {
             // A plugin goes into a NotProton the plugins are for; the installed ones are still kept.
             if let refusal = NotProtonVersion.tooOld() { return ([refusal], true) }
             if let refusal = closedFirst("install") { return ([refusal], true) }
@@ -505,6 +690,7 @@ enum NotProtonPlugins {
         list.save()
         var said = keep(everyGame: false)
         if rows == .notInstalled || rows == .behind { said += EveryGameRows.run([]) }
+        if ahead == .notInstalled || ahead == .behind { said += GameFixesAhead.run([]) }
         // The rows the catalog and Game Feel want, switched on for their games now that both are closed.
         said += RowsByGame.pass()
         return (said, false)
@@ -517,11 +703,12 @@ enum NotProtonPlugins {
     static func remove(_ id: String) -> (said: [String], refused: Bool) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: Engine.notproton.path) else { return ([], false) }
-        guard id == EveryGameRows.id || all.contains(where: { $0.id == id }) else {
+        guard id == EveryGameRows.id || id == GameFixesAhead.id || all.contains(where: { $0.id == id }) else {
             return (["\(id) is no plugin of MacGameFix's."], true)
         }
         if let refusal = closedFirst("remove it") { return ([refusal], true) }
         if id == EveryGameRows.id { return (EveryGameRows.run(["--restore"]), false) }
+        if id == GameFixesAhead.id { return (GameFixesAhead.run(["--restore"]), false) }
         guard let p = all.first(where: { $0.id == id }) else { return ([], false) }
         var list = Installed.load() ?? Installed.found()
         var said: [String] = []
@@ -581,11 +768,14 @@ enum NotProtonPlugins {
         var said: [String] = []
         let noted = Installed.load()
         var list = noted ?? Installed.found()
-        let before = list.waiting
-        defer { if noted == nil || list.waiting != before { list.save() } }
+        let before = list.waiting, versionsBefore = list.versions
+        defer { if noted == nil || list.waiting != before || list.versions != versionsBefore { list.save() } }
         for p in all {
             guard let waiting = list.waiting[p.id] else { continue }
             let path = NotProtonRow.folder.appendingPathComponent(p.file)
+            // A build for another NotProton than this one: what is there stays as it is, neither
+            // brought to this build nor taken out.
+            if p.worksWith?.refuses(NotProtonVersion.installed()) != nil { continue }
             if let why = unworkable(p) {
                 // Only a row MacGameFix wrote: its id, and the mark.
                 if mine(p) {
@@ -601,6 +791,7 @@ enum NotProtonPlugins {
             }
             if !waiting && !fm.fileExists(atPath: path.path) {
                 list.waiting[p.id] = nil
+                list.versions[p.id] = nil
                 said.append("\(p.name) row: deleted from NotProton's plugins, left out until it is installed again")
                 continue
             }
@@ -646,13 +837,20 @@ enum NotProtonPlugins {
                                             text: { .success(text(p, grouped: $0)) }) {
                 said.append(line)
             }
-            if fm.fileExists(atPath: path.path) { list.waiting[p.id] = false }
+            if fm.fileExists(atPath: path.path) {
+                list.waiting[p.id] = false
+                // In place as this catalog has it: that is the version installed now.
+                if list.versions[p.id] != p.version, state(p, list) == .inPlace { list.versions[p.id] = p.version }
+            }
         }
         // A Mac from before the note: the rows for every game that a game's fix already put in
         // are taken as installed, as the plugins above were.
         if noted == nil { EveryGameRows.adopt() }
         // The rows for every game, once installed, are kept by the catalog's script.
         if everyGame && EveryGameRows.state() == .behind { said += EveryGameRows.run([]) }
+        // So are the game fixes laid down ahead of their games: a new catalog's builds, or a game
+        // it adds to the table, put in without a word from the player once some are in.
+        if everyGame && GameFixesAhead.state() == .behind { said += GameFixesAhead.run([]) }
         return said
     }
 
@@ -737,6 +935,60 @@ enum EveryGameRows {
     }
 }
 
+/// The game fixes laid down in NotProton's plugins folder before the game is installed, so that a
+/// game installed or bought later already has its fix: the catalog's script
+/// (fixes/notproton-game-fixes-ahead.sh, with its table game-fixes-ahead.txt) runs each game's own
+/// installer for that. Suggested by NotProton's author (2026-12-08). A game Steam has is left to
+/// its own install, as before; its row is switched on by RowsByGame once Steam has it.
+enum GameFixesAhead {
+    static let id = "MGF_GAME_FIXES_AHEAD"
+    static let label = "Game fixes, ready before the game"
+
+    static var script: URL { Catalog.active(.fixes).dir.appendingPathComponent("notproton-game-fixes-ahead.sh") }
+
+    private static func script(_ arguments: [String]) -> (Int32, String) {
+        NotProtonPlugins.command("/bin/bash", [script.path] + arguments,
+                                 ["HOME": Paths.home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+    }
+
+    static func state() -> NotProtonPlugins.State {
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            return .unworkable("this catalog of fixes has no installer for it")
+        }
+        let lines = script(["--status"]).1.split(separator: "\n").map(String.init)
+        switch lines.last {
+        case "installed": return .inPlace
+        case "half": return .behind
+        case "absent": return .notInstalled
+        default:
+            let why = lines.first { $0.hasPrefix("Why: ") }.map { String($0.dropFirst(5)) }
+            return .unworkable(why ?? "its installer could not say how it stands")
+        }
+    }
+
+    /// "<app id> <row>" for each game whose fix is laid down: the row RowsByGame switches on once
+    /// Steam has the game.
+    static func rows() -> [(appid: String, id: String)] {
+        guard FileManager.default.fileExists(atPath: script.path) else { return [] }
+        return script(["--list"]).1.split(separator: "\n").compactMap { line in
+            let words = line.split(separator: " ").map(String.init)
+            guard words.count == 2, words[0].allSatisfy(\.isNumber), words[1].hasPrefix("NOTPROTON_MGF_GAME_FIX") else { return nil }
+            return (words[0], words[1])
+        }
+    }
+
+    /// The script's install, or its removal with ["--restore"]: what it said, each line named.
+    static func run(_ arguments: [String]) -> [String] {
+        let (code, text) = script(arguments)
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "Installed." && $0 != "Restored." }
+        if lines.isEmpty {
+            return code != 0 ? ["\(label): its installer failed"] : arguments.isEmpty ? [] : ["\(label): removed"]
+        }
+        return lines.map { "\(label): \($0)" }
+    }
+}
+
 /// "DualSense controllers" switched on for one game. NotProton has one switch for a row: the
 /// row's variable in the game's Steam launch options, which its Compatibility page writes. Game
 /// Feel writes it too, so a game's pad is set up in one place: with the catalog's
@@ -748,7 +1000,7 @@ enum EveryGameRows {
 /// Where the DualSense controls passed their checks: fixes/controls-checked.json, which
 /// fixes/check-controls-runners.sh writes by running the checks of build-controls.sh on every
 /// NotProton runner of the Mac it runs on, one CrossOver build each, Rosetta's side and FEX's. It
-/// travels in the fixes catalog, so a new CrossOver checked there reaches every Mac with no new app.
+/// travels in the plugins catalog, so a new CrossOver checked there reaches every Mac with no new app.
 /// The DualSense controllers row is for the NotProton tools whose build and side read "passed";
 /// a tool of a build not checked yet, or one that failed, does not get the row.
 enum ControlsChecks {

@@ -142,9 +142,51 @@ One more is MacGameFix's own:
   Played that way on 2026-12-01: Crysis 3 Remastered over Bluetooth, control
   and vibration.
 
-The libraries are files of the fixes catalog, built and signed in `fixes/`
-(`fixes/build-plugins.sh`, `tools/sign-payload.sh`): a newer catalog brings a
-newer library with no new app, and `fixes/check-builds.sh` builds them again
+**A catalog of their own.** The plugins travel in a third signed catalog,
+beside the game fixes' and the Wine modules' (`plugins.zip`, `plugins.json`,
+`plugins.json.sig` in a release; `CatalogKind.plugins`). It holds what each
+row says, as data (`fixes/notproton-plugins.json`), and every file a row
+brings: the libraries, the decoders, the controls' `winedevice.exe` and the
+table of the controls' checks. So a changed row, a rebuilt library or a new
+plugin reaches an installed MacGameFix with no new app and without the game
+fixes changing. It follows the fixes' update settings: taken on its own, or
+shown as waiting where updates are asked first. A release without it reads as
+up to date, and the app goes on with the plugins it carries. What the app
+does with a row by its id (the controls' tools, what makes a row unworkable)
+is still code, so a plugin that needs new behaviour needs a new app, and
+`schema` in the definitions keeps an older app from reading a layout it does
+not know. The libraries stay in the fixes catalog as well, for a MacGameFix
+from before this catalog (2.0.1 and earlier).
+
+**Each plugin has its own version.** `version` in its definition, `1.0.0` for
+all of them on 2026-12-08, and `changes`, a sentence for whoever plays on what
+the version brings. The window shows the version beside the plugin, and
+*Update available: 1.0.0 → 1.1.0* with that sentence when a newer one waits;
+the note of what is installed records the version that went in.
+`tools/plugin-versions.py --check`, which the build runs, compares each
+definition and its files with `fixes/notproton-plugins.versions.json` and
+stops where a plugin changed and its version did not rise;
+`tools/plugin-versions.py --record` writes the record once the version is
+raised.
+
+**What each build is made for.** A plugin is a build against one NotProton
+and one CrossOver, and it can stop fitting a later one. `worksWith` in a
+definition says it: `notproton`, a range of versions (`from`, `to`), and
+`crossover`, the builds the row's bytes or libraries were made and checked
+on. The window shows it under the plugin (*NotProton 1.3.0 and later;
+CrossOver 26.3 and 27.0.0.41303*). Without a range a build is for the first
+NotProton of the versions table and every later one; `to` is written only
+when a later NotProton is known to break that build. The definitions may hold
+several builds of one id, each with its range, and the app takes the newest
+one made for the NotProton installed. Where none is, the plugin reads *not
+offered* with the versions it is made for, nothing new is put in, and what
+is already in NotProton stays as it is. The CrossOver list is what was
+checked, shown and not enforced; the controls say theirs from the checks'
+table (below).
+
+The libraries are built and signed in `fixes/`
+(`fixes/build-plugins.sh`, `tools/sign-payload.sh`), and
+`fixes/check-builds.sh` builds them again
 and compares their code, so a source changed without them does not pass. They
 need NotProton's plugin host, which NotProton has from 1.3.0, and the Unreal row a NotProton that reads `patch`. Where one cannot
 work its row is taken out again. A row another plugin file already declares is
@@ -188,8 +230,8 @@ gives every game its launch options back.
 
 One brings decoders instead of a library of its own:
 
-- **Opus, VP8 and VP9 videos** (`45-opus-vp9.conf`, `libgstopus.dylib` and
-  `libgstvpx.dylib` in the folder `mgf-gstreamer`, the Preview tools):
+- **Video codecs** (`45-opus-vp9.conf`, `libgstopus.dylib`, `libgstvpx.dylib`
+  and `libgstlibav.dylib` in the folder `mgf-gstreamer`, the Preview tools):
   CrossOver's GStreamer has no Opus and no VP8 decoder, so a video that uses
   them does not play. The row points GStreamer (`GST_PLUGIN_PATH`) at a folder
   with GStreamer's own two plugins for them, libopus and libvpx inside, which
@@ -197,9 +239,27 @@ One brings decoders instead of a library of its own:
   two games it names are NotProton's creator's, made with his own build of the
   plugins; his was for those two games alone, and ours is in every game's
   options, off until you turn it on, with the two named as the games it is
-  known to help. Ours decode VP8, VP9 and Opus in the Preview 41303 runner's
+  known to help. MacGameFix switches it on for every Steam game on a Preview
+  tool, the way the DualSense controllers row is (once, with Steam closed; a
+  game you switch it off for stays off), as CXPatcher and MacGameVideoFix put
+  their codecs in for every game: it only adds decoders CrossOver lacks, and
+  for VP9, which both have, CrossOver's VideoToolbox decoder still ranks first.
+  The game fixes that carry MacGameFix's own ASF reader leave it out where the
+  row is on for the game. Ours decode VP8, VP9 and Opus in the Preview 41303 runner's
   GStreamer on both architectures (`fixes/gst-codecs/check.sh`, 2026-12-06);
-  no game has been played with them here. The same way serves any other
+  no game has been played with them here. Since 2026-12-07 the row also brings
+  `libgstlibav.dylib`, GStreamer's FFmpeg plugin with an LGPL FFmpeg that has
+  only the Windows Media decoders (VC-1, WMV, WMA), which CrossOver's GStreamer
+  has none of; it decodes WMV 7, 8 and 9 with WMA 1 and 2 in the same runner,
+  NINJA GAIDEN 3's own videos among them. The games with Windows Media videos
+  are being played with it one at a time, without MacGameFix's own reader:
+  NieR Replicant's first video opened through Media Foundation with the row on
+  (2026-12-07), with no reader asked. RESIDENT EVIL 2 and 3 and Devil May Cry 5
+  played their VC-1 videos with the row on and the Game fix row off the same
+  day: their fix was only a decoder for those videos, so where the row is on for
+  them MacGameFix calls it not needed and takes it out (it stays for CrossOver
+  and NotProton's CrossOver 26 tool, whose GStreamer the row cannot reach).
+  The same way serves any other
   decoder CrossOver leaves out: `fixes/gst-codecs/README.md` says what has to
   match and how to add one, and `fixes/gst-codecs-LICENCES.md` holds the
   sources, hashes and licences.
@@ -214,12 +274,38 @@ And one is for every game:
   app runs the catalog's `fixes/notproton-every-game.sh` rather than write it
   itself.
 
-**Installing them.** Improvements, NotProton plugins, **Install**, with Steam
+And one is for the games that are not installed yet:
+
+- **Game fixes, ready before the game** (`mgf-game-fixes/<app id>/`,
+  `mgf-<app id>.uses`, the Game fix rows in `mgf-shared.conf`): the fix of
+  every game in `fixes/game-fixes-ahead.txt` goes into NotProton's plugins
+  folder before Steam has the game, so a game installed or bought later finds
+  its fix there. NotProton's author suggested it on 2026-12-08. The catalog's
+  `fixes/notproton-game-fixes-ahead.sh` runs each game's own installer ahead
+  of the game (`MGVF_FIX_AHEAD=1`, `game-fix-row.sh`), so what goes in is what
+  that installer writes for the game, and once Steam has the game its own
+  install reads the fix as in place. Nothing goes into a prefix or into
+  Steam's launch options before then: NotProton applies a row only with its
+  variable in the game's launch options (a row's `default` is only what the
+  game's page shows), so the app switches the game's row on the first time it
+  finds the game in a Steam library with Steam closed (`RowsByGame`, the
+  "ahead" source). A game Steam already has is left to its own install, and a
+  removal takes out only the fixes of games Steam does not have. Left out:
+  NINJA GAIDEN 3 (DLLs of the prefix), NINJA GAIDEN 4 (it renames the game's
+  own files) and RESIDENT EVIL 2, RESIDENT EVIL 3 and Devil May Cry 5, whose
+  videos the Video codecs row plays where the Game fix row is offered.
+
+**Installing them.** NotProton plugins is the first section of Improvements,
+and its first line says how the plugins stand beside one button: **Install
+All** while one is not installed, **Update All** when only updates wait, and
+none when all is as it should be. While none of them is in NotProton, a notice
+above the tabs says so from any tab, with the same **Install All**; **Not Now**
+sends the notice away for good. An install wants Steam
 and NotProton closed: Steam reads the plugins folder each time a game's page
 opens, and NotProton's app lists it and deletes from it. With either open the
 install says which and changes nothing. From then on the menu bar item and the
 window keep what was installed current on their own, with Steam open or not: a
-row that changed, a library a newer MacGameFix carries. A plugin deleted in
+row that changed, a library a newer plugins catalog carries. A plugin deleted in
 NotProton's Plugins page stays out until it is installed again; until
 2026-11-28 every pass wrote whatever was missing, so it came back.
 
@@ -227,12 +313,12 @@ Each plugin has its own button too: **Install** puts in that one alone, and
 **Remove** takes it out, its row and its library, and it stays out. Both want
 Steam and NotProton closed. A game that had the row switched on keeps the
 variable in its launch options, which then names no row. Engine fixes removed
-while a game's fix uses it stays for that game, and the removal says so. The
-section also counts the rows in NotProton's folder, everyone's, of the 32
-NotProton reads. `--plugins-install [<id>]` and `--plugins-remove <id>` do the
+while a game's fix uses it stays for that game, and the removal says so. `--plugins-report` ends with the plugins catalog in use, each plugin's version and what it is made for, what the button says and the count of rows in
+NotProton's folder, everyone's, of the most NotProton reads: 512 from 1.3.0,
+32 before. `--plugins-install [<id>]` and `--plugins-remove <id>` do the
 same from the command line. On a Mac
 that had them before that, the ones already there count as installed. The tab
-shows how each one stands: in place, not in place yet, not installed, or why it
+shows how each one stands: in place, update available, not installed, or why it
 is not offered.
 
 **As packages, for someone without MacGameFix.** Not published yet. A plugin

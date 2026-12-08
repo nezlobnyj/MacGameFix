@@ -52,10 +52,11 @@ APP="$HERE/MacGameFix.app"
 MACOS="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 CACHE="${TMPDIR:-/tmp}/mgf-swift-cache"
-VERSION="2.0.1"
+VERSION="2.0.2"
 PRERELEASE_TAG=""
 CATALOG_MIN_APP="2.0.0"
 MODULES_MIN_APP="2.0.0"
+PLUGINS_MIN_APP="2.0.2"
 BUNDLE_ID="${MACGAMEFIX_BUNDLE_ID:-io.github.macgamefix.local}"
 # The private half of the key whose public half Automation.swift carries. It
 # never enters the repository; without it the build writes no release catalog.
@@ -225,8 +226,24 @@ PAYLOAD+=("mgf-winedevice-fex.exe")
 PAYLOAD+=("controls-checked.json")
 echo "==> DualSense controls' checks"
 bash "$ROOT/fixes/check-controls-runners.sh" --verify 2>&1 | sed 's/^/    /' || true
-PAYLOAD+=("libgstopus.dylib" "libgstvpx.dylib" "gst-codecs-LICENCES.md")
+PAYLOAD+=("libgstopus.dylib" "libgstvpx.dylib" "libgstlibav.dylib" "gst-codecs-LICENCES.md")
+PAYLOAD+=("notproton-game-fixes-ahead.sh" "game-fixes-ahead.txt")
 PAYLOAD=($(printf '%s\n' "${PAYLOAD[@]}" | sort -u))
+
+PLUGINS=("notproton-plugins.json" "controls-checked.json" "gst-codecs-LICENCES.md")
+while IFS= read -r n; do PLUGINS+=("$n"); done < <(/usr/bin/python3 -I - "$ROOT/fixes/notproton-plugins.json" <<'PY'
+import json, sys
+names = set()
+for p in json.load(open(sys.argv[1]))["plugins"]:
+    names.update(n for n in [p.get("library"), (p.get("companion") or {}).get("program")] if n)
+    names.update((p.get("codecs") or {}).get("files", []))
+print("\n".join(sorted(names)))
+PY
+)
+for f in "${PLUGINS[@]}"; do
+  [ -e "$ROOT/fixes/$f" ] || { echo "error: fixes/$f is missing, and a NotProton plugin names it" >&2; exit 1; }
+done
+/usr/bin/python3 -I "$ROOT/tools/plugin-versions.py" --check | sed 's/^/==> /'
 
 missing=0
 for f in "${PAYLOAD[@]}"; do
@@ -354,7 +371,10 @@ echo "==> bundling ${#PAYLOAD[@]} files"
 for f in "${PAYLOAD[@]}"; do
   cp -a "$ROOT/fixes/$f" "$RES/$f"
 done
-for s in "${SCRIPTS[@]}" notproton-every-game.sh; do chmod +x "$RES/$s"; done
+for s in "${SCRIPTS[@]}" notproton-every-game.sh notproton-game-fixes-ahead.sh; do chmod +x "$RES/$s"; done
+for f in "${PLUGINS[@]}"; do
+  cp -a "$ROOT/fixes/$f" "$RES/$f"
+done
 cp "$STAGE/games.json" "$RES/games.json"
 # The Controllers tab's presets: options measured per title.
 python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$HERE/pad-presets.json" || { echo "pad-presets.json is not valid JSON"; exit 1; }
@@ -391,6 +411,7 @@ PY
 }
 manifest catalog.json "$CATALOG_MIN_APP" "$ROOT/fixes/WHATS-NEW.txt" games.json "${PAYLOAD[@]}"
 manifest modules.json "$MODULES_MIN_APP" "$ROOT/engine/WHATS-NEW.txt" "${ENGINE[@]}"
+manifest plugins.json "$PLUGINS_MIN_APP" "$ROOT/fixes/PLUGINS-WHATS-NEW.txt" "${PLUGINS[@]}"
 
 # No entitlements. Read from the code, the hardened runtime asks for one only
 # for what the app does not do: it compiles no code at run time (no JIT), loads
@@ -421,7 +442,7 @@ fi
 
 # The payload must be byte for byte what fixes/ holds, for the reason the other
 # two apps check it: a copy taken from a build outlives the build it came from.
-for f in "${PAYLOAD[@]}"; do
+for f in "${PAYLOAD[@]}" "${PLUGINS[@]}"; do
   cmp -s "$ROOT/fixes/$f" "$RES/$f" || { echo "error: $f in the bundle differs from fixes/$f" >&2; exit 1; }
 done
 cmp -s "$ROOT/engine/engine-modules.sh" "$RES/engine-modules.sh" \

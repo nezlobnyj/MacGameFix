@@ -52,6 +52,10 @@ struct AgentState: Codable {
     var lastModulesCheck = Date.distantPast
     var lastModulesUpdate = ""
     var availableModules = 0
+    /// And for the NotProton plugins' catalog.
+    var lastPluginsCheck = Date.distantPast
+    var lastPluginsUpdate = ""
+    var availablePlugins = 0
     /// The same for the app itself: when the releases were last asked, what was said,
     /// and the newer MacGameFix found, with its release's page; "" for none.
     var lastAppCheck = Date.distantPast
@@ -62,6 +66,7 @@ struct AgentState: Codable {
     /// catalogs asked about first, and the newer MacGameFix.
     var availableNotes = ""
     var availableModulesNotes = ""
+    var availablePluginsNotes = ""
     var availableAppNotes = ""
     /// The CrossOver folders the agent has seen, to tell a new NotProton runner
     /// from one the user simply never chose; and what it last said of each.
@@ -83,6 +88,10 @@ struct AgentState: Codable {
         lastUpdate = try c.decodeOrDefault(.lastUpdate, lastUpdate)
         available = try c.decodeOrDefault(.available, available)
         lastModulesCheck = try c.decodeOrDefault(.lastModulesCheck, lastModulesCheck)
+        lastPluginsCheck = try c.decodeOrDefault(.lastPluginsCheck, lastPluginsCheck)
+        lastPluginsUpdate = try c.decodeOrDefault(.lastPluginsUpdate, lastPluginsUpdate)
+        availablePlugins = try c.decodeOrDefault(.availablePlugins, availablePlugins)
+        availablePluginsNotes = try c.decodeOrDefault(.availablePluginsNotes, availablePluginsNotes)
         lastModulesUpdate = try c.decodeOrDefault(.lastModulesUpdate, lastModulesUpdate)
         availableModules = try c.decodeOrDefault(.availableModules, availableModules)
         lastAppCheck = try c.decodeOrDefault(.lastAppCheck, lastAppCheck)
@@ -104,12 +113,17 @@ struct AgentState: Codable {
     var waitingModules: Int? {
         availableModules > (Catalog.active(.modules).manifest?.version ?? 0) ? availableModules : nil
     }
+    var waitingPlugins: Int? {
+        availablePlugins > (Catalog.active(.plugins).manifest?.version ?? 0) ? availablePlugins : nil
+    }
+    /// Whether a catalog of any kind waits.
+    var catalogsWait: Bool { waiting != nil || waitingModules != nil || waitingPlugins != nil }
     var waitingApp: String? {
         !availableApp.isEmpty && Catalog.versionLess(Catalog.appVersion, availableApp) ? availableApp : nil
     }
 
     var lastLook: Date? {
-        let latest = max(lastUpdateCheck, lastModulesCheck, lastAppCheck)
+        let latest = max(lastUpdateCheck, lastModulesCheck, lastPluginsCheck, lastAppCheck)
         return latest > Date(timeIntervalSince1970: 0) ? latest : nil
     }
 
@@ -118,8 +132,9 @@ struct AgentState: Codable {
         if let version = waitingApp { parts.append("MacGameFix \(version)") }
         if waiting != nil { parts.append("new fixes") }
         if waitingModules != nil { parts.append("new Wine modules") }
+        if waitingPlugins != nil { parts.append("new NotProton plugins") }
         if !parts.isEmpty { return "An update is available: " + parts.joined(separator: ", ") + "." }
-        if let failed = [lastUpdate, lastModulesUpdate, lastApp].first(where: { $0.hasPrefix("Update check failed") }) {
+        if let failed = [lastUpdate, lastModulesUpdate, lastPluginsUpdate, lastApp].first(where: { $0.hasPrefix("Update check failed") }) {
             return failed
         }
         return "MacGameFix \(Catalog.appVersion) and its fixes are up to date."
@@ -135,16 +150,32 @@ struct AgentState: Codable {
     }
 
     static func checked(_ kind: CatalogKind) -> WritableKeyPath<AgentState, Date> {
-        kind == .fixes ? \.lastUpdateCheck : \.lastModulesCheck
+        switch kind {
+        case .fixes: return \.lastUpdateCheck
+        case .modules: return \.lastModulesCheck
+        case .plugins: return \.lastPluginsCheck
+        }
     }
     static func line(_ kind: CatalogKind) -> WritableKeyPath<AgentState, String> {
-        kind == .fixes ? \.lastUpdate : \.lastModulesUpdate
+        switch kind {
+        case .fixes: return \.lastUpdate
+        case .modules: return \.lastModulesUpdate
+        case .plugins: return \.lastPluginsUpdate
+        }
     }
     static func offered(_ kind: CatalogKind) -> WritableKeyPath<AgentState, Int> {
-        kind == .fixes ? \.available : \.availableModules
+        switch kind {
+        case .fixes: return \.available
+        case .modules: return \.availableModules
+        case .plugins: return \.availablePlugins
+        }
     }
     static func offeredNotes(_ kind: CatalogKind) -> WritableKeyPath<AgentState, String> {
-        kind == .fixes ? \.availableNotes : \.availableModulesNotes
+        switch kind {
+        case .fixes: return \.availableNotes
+        case .modules: return \.availableModulesNotes
+        case .plugins: return \.availablePluginsNotes
+        }
     }
 
     mutating func noteCatalogCheck(_ kind: CatalogKind, at date: Date, line message: String,
@@ -200,7 +231,8 @@ struct KeptLine: Equatable {
 
     var condition: Condition {
         switch word {
-        case "In place": return .inPlace
+        // A game that needs no fix where it runs now is as well off as one with it in place.
+        case "In place", "Not needed here": return .inPlace
         case "Failed", "Folder not found", "Cannot be installed here": return .review
         case "Waiting for a recipe": return .recipe
         default: return .waiting
@@ -220,6 +252,10 @@ struct KeptLine: Equatable {
             switch memory.state {
             case "installed": return line("In place")
             case "norecipe": return line("Waiting for a recipe")
+            // A fix the installer says the game does not need where it runs now.
+            case "notneeded":
+                let last = state.events.last { $0.game == kept.name && !$0.failed }
+                return line("Not needed here", last?.message)
             case "blocked":
                 let last = state.events.last { $0.game == kept.name && !$0.failed }
                 return line("Cannot be installed here", last?.message)
@@ -263,7 +299,7 @@ enum Agent {
                                       state: inout AgentState, events: inout [AgentEvent]) async throws {
         guard force || (on && now.timeIntervalSince(state[keyPath: AgentState.checked(kind)]) > every)
         else { return }
-        let what = kind == .fixes ? "New fixes" : "New Wine modules"
+        let what = kind.news
         var version: Int?
         var notes: String?
         let line: String
@@ -298,7 +334,7 @@ enum Agent {
                                                  + (brings.isEmpty ? "" : ". " + brings), failed: false))
                 } else if line.hasPrefix(what) {
                     events.append(AgentEvent(date: now, game: "",
-                                             message: (kind == .fixes ? "The fixes were updated." : "The Wine modules were updated.")
+                                             message: "The \(kind.noun) were updated."
                                                  + (brings.isEmpty ? "" : " " + brings),
                                              failed: false))
                 }
@@ -391,6 +427,10 @@ enum Agent {
                             every: every, state: &state, events: &events)
         try await updateCatalog(.modules, now: now, force: modulesNow, on: settings.modulesUpdates,
                             ask: settings.modulesAskFirst, every: every, state: &state, events: &events)
+        // The NotProton plugins' catalog follows the fixes' setting: the pass further down puts
+        // what it brings into NotProton.
+        try await updateCatalog(.plugins, now: now, force: updateNow, on: settings.updates, ask: settings.askFirst,
+                                every: every, state: &state, events: &events)
         try await lookForApp(now: now, force: appNow, on: settings.appUpdates, every: every, state: &state, events: &events)
         var kept = settings
         var engineState = state
@@ -480,6 +520,14 @@ enum Agent {
                                        message: look.note ?? "The installer cannot install the fix here.", failed: false)
                 }
                 memory.state = "blocked"
+            } else if word == .notNeeded {
+                // The installer says the game needs no fix where it runs now (a codec-only fix
+                // where the Video codecs row plays its videos): said once a build.
+                if memory.state != "notneeded" || memory.build != build {
+                    event = AgentEvent(date: now, game: game.name,
+                                       message: look.note ?? "The fix is not needed where the game runs now.", failed: false)
+                }
+                memory.state = "notneeded"
             } else if word == .noRecipe {
                 if memory.state != "norecipe" || memory.build != build {
                     event = AgentEvent(date: now, game: game.name,
@@ -493,8 +541,10 @@ enum Agent {
                     out.add($0)
                 }
                 let after = await Fixer.status(game, folder: folder, prefixes: kept.prefixes, catalog: catalogDir)
-                if code == 0 && after == .installed {
-                    let message = word == .outdated
+                if code == 0 && (after == .installed || after == .notNeeded) {
+                    let message = after == .notNeeded
+                        ? "The fix is not needed where the game runs now and was taken out."
+                        : word == .outdated
                         ? "The fix is updated to the newer build."
                         : memory.state == "norecipe"
                             ? "A recipe for this build arrived; the fix is in place."
@@ -507,7 +557,7 @@ enum Agent {
                                     code != 0 ? "The installer failed (status \(code))." : "The fix did not take.",
                                     output: out.all, catalog: catalog)
                 }
-                memory.state = after == .installed ? "installed" : "failed"
+                memory.state = after == .installed ? "installed" : after == .notNeeded ? "notneeded" : "failed"
             }
             memory.build = build
             memory.catalog = catalog

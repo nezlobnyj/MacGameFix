@@ -20,8 +20,12 @@ extension Model {
         lastLook = state.lastLook
         waitingCatalog = state.waiting
         waitingModules = state.waitingModules
+        waitingPlugins = state.waitingPlugins
+        waitingPluginsNotes = state.availablePluginsNotes
+        waitingPlugins = state.waitingPlugins
         waitingNotes = state.availableNotes
         waitingModulesNotes = state.availableModulesNotes
+        waitingPluginsNotes = state.availablePluginsNotes
     }
 
     func keptLine(_ hit: Hit) -> KeptLine? { keptLines.first { $0.key == hit.key } }
@@ -102,6 +106,7 @@ extension Model {
     var waitingParts: [String] {
         (appOffer.map { ["MacGameFix \($0.version)"] } ?? [])
             + (waitingCatalog != nil ? ["new fixes"] : []) + (waitingModules != nil ? ["new Wine modules"] : [])
+            + (waitingPlugins != nil ? ["new NotProton plugins"] : [])
     }
 
     var hasBanner: Bool { !waitingParts.isEmpty }
@@ -110,14 +115,15 @@ extension Model {
         (appOffer == nil ? [] : Notes.highlights(appOffer?.notes))
             + (waitingCatalog == nil ? [] : Notes.highlights(waitingNotes))
             + (waitingModules == nil ? [] : Notes.highlights(waitingModulesNotes))
+            + (waitingPlugins == nil ? [] : Notes.highlights(waitingPluginsNotes))
     }
 
     var catalogLines: String {
-        "Fixes: \(UpdateWords.catalog(catalogVersion))\nWine modules: \(UpdateWords.catalog(modulesVersion))"
+        "Fixes: \(UpdateWords.catalog(catalogVersion))\nWine modules: \(UpdateWords.catalog(modulesVersion))\nNotProton plugins: \(UpdateWords.catalog(pluginsVersion))"
     }
 
     var noticeStep: UpdateWords.Step {
-        UpdateWords.step(catalogsWait: waitingCatalog != nil || waitingModules != nil,
+        UpdateWords.step(catalogsWait: waitingCatalog != nil || waitingModules != nil || waitingPlugins != nil,
                          appReady: appReady != nil, appCannot: appCannot != nil)
     }
     var noticeLine: String { UpdateWords.notice(noticeStep, parts: waitingParts, ready: appReady?.version) }
@@ -155,6 +161,8 @@ extension Model {
             }
             loadCatalog()
             refreshEvents()
+            // A plugins catalog just taken: the section says what it brings, and the next pass puts it in.
+            refreshNotProtonPlugins()
             await askForApp(force: true)
             busy = false
             if let offer = appOffer {

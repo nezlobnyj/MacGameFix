@@ -188,11 +188,95 @@ gfr_tool_notproton() {
   return 1
 }
 
+# MACGAMEFIX'S VIDEO CODECS ROW, WHERE IT TAKES A READER'S PLACE. Several fixes carry MacGameFix's own
+# ASF reader (mgvf-asf-reader.dll) for videos no CrossOver decodes, and hand a video to it only when
+# Media Foundation refuses it. MacGameFix's Video codecs row (NOTPROTON_OPUS_VP9,
+# NotProtonPlugins.swift) brings GStreamer's FFmpeg plugin with the Windows Media decoders, and
+# MacGameFix switches it on for every Steam game on a tool it is for (RowsByGame.swift): with it on,
+# Media Foundation does not refuse those videos (NieR Replicant, 2026-12-07, played on NotProton's
+# Preview 41303 Rosetta tool: no reader asked, picture and sound right). So by the row's way the
+# reader stays out where that row can load and is on for the game: its record in NotProton's
+# plugins folder requires the named decoder library, every file it requires is there, Steam maps
+# the game to a tool the record names, and the game's launch options carry NOTPROTON_OPUS_VP9=1.
+# Anywhere else the reader goes in as before: beside the game, in CrossOver, under NotProton's
+# CrossOver 26 tool, whose GStreamer is 1.24 and loads none of the row's 1.28 plugins, and where
+# the player switched the row off. A game that moves to one of those reads half (the reader is
+# missing) and the next install puts the reader back.
+#
+#   gfr_codecs_drop <library the videos need> <file>   after gfr_setup: <file> leaves the fix's
+#                  files where the row plays the game's videos with <library>
+GFR_CODECS_ID=NOTPROTON_OPUS_VP9
+gfr_codecs_field() { /usr/bin/sed -n "/^\[$GFR_CODECS_ID\]/,/^\[/s|^$2 = ||p" "$1"; }
+gfr_codecs_on() {
+  local conf req tool pattern lib=0 on=0
+  [ -n "$GFR_APPID" ] || return 1
+  conf="$(/usr/bin/grep -lx "\[$GFR_CODECS_ID\]" "$NP_PLUGINS"/*.conf 2>/dev/null | head -1)"; [ -n "$conf" ] || return 1
+  while IFS= read -r req; do
+    [ -n "$req" ] || continue
+    [ -f "$HOME/$req" ] || return 1
+    case "$req" in */"$1") lib=1 ;; esac
+  done < <(gfr_codecs_field "$conf" requires)
+  [ "$lib" = 1 ] || return 1
+  tool="$(GFR_APP="$GFR_APPID" gfr_tool)"; [ -n "$tool" ] || return 1
+  while IFS= read -r pattern; do
+    [ -n "$pattern" ] || continue
+    # shellcheck disable=SC2254
+    case "$tool" in $pattern) on=1 ;; esac
+  done < <(gfr_codecs_field "$conf" tools)
+  [ "$on" = 1 ] || return 1
+  # Reads only: a status writes no journal.
+  /usr/bin/perl "$GFR_HERE/steam-launch-options.pl" status "$GFR_APPID" /dev/null "$GFR_CODECS_ID=1" >/dev/null 2>&1
+}
+gfr_codecs_drop() {
+  local f keep=()
+  gfr_codecs_on "$1" || return 0
+  for f in ${GFR_FILES[@]+"${GFR_FILES[@]}"}; do [ "$f" = "$2" ] || keep+=("$f"); done
+  GFR_FILES=(${keep[@]+"${keep[@]}"})
+}
+
+# A fix that was only ever a decoder for the game's videos is not needed at all where the row
+# plays them: RESIDENT EVIL 2 and 3 and Devil May Cry 5 played their VC-1 videos on NotProton's
+# Preview 41303 Rosetta tool with the row on and the Game fix row off (2026-12-07). There, by
+# either way, the fix is taken out and its installer answers "notneeded"; a fix still in place
+# reads "outdated", so the agent's next install takes it out. Restore is untouched. Where the
+# row does not play them (as for gfr_codecs_drop) the installer goes on as before, and a game
+# that moves there reads absent and the fix goes back in.
+#
+#   gfr_codecs_cover <library> <this script> <mode> <the installer's own arguments>...
+#                  after gfr_setup and before gfr_main; returns when the installer is to go on
+gfr_codecs_cover() {
+  local lib="$1" script="$2" mode="$3" folder; shift 3
+  [ "${GFR_INNER:-0}" = 1 ] && return 0
+  gfr_codecs_on "$lib" || return 0
+  local why="MacGameFix's Video codecs row plays this game's videos, so the fix is not needed"
+  case "$mode" in
+  --status|status)
+    gfr_say_tool
+    folder="$(gfr_folder_word "$script" "$@")"
+    if gfr_present || { [ -n "$folder" ] && [ "$folder" != absent ]; }; then
+      echo "Why: $why; installing again takes it out" >&2; echo outdated
+    else
+      echo "Why: $why" >&2; echo notneeded
+    fi
+    exit 0 ;;
+  --install|install)
+    gfr_restore || exit 1
+    folder="$(gfr_folder_word "$script" "$@")"
+    if [ -n "$folder" ] && [ "$folder" != absent ]; then
+      GFR_INNER=1 /bin/bash "$script" "$@" --restore || exit 1
+    fi
+    echo "notneeded -- $why; nothing of it is in place"
+    exit 0 ;;
+  esac
+  return 0
+}
+
 gfr_can() {
   GFR_WHY=""
   if [ -z "$GFR_APPID" ]; then GFR_WHY="the game is not in a Steam library, so NotProton has no page for it"
+  elif gfr_ahead; then :
   elif [ -z "$GFR_PFX" ] || { [ ! -f "$(dirname "$GFR_PFX")/notproton-build" ] && ! gfr_tool_notproton; }; then GFR_WHY="NotProton does not keep this game's prefix: choose a NotProton tool for the game in Steam, or run the game once with one"
-  elif ! gfr_rosetta; then GFR_WHY="the game runs $(gfr_tool_said), where the Game fix row is not offered: choose one of NotProton's Rosetta tools or its CrossOver 26 tool for the game in Steam, or put the fix beside the game"
+  elif ! gfr_ahead && ! gfr_rosetta; then GFR_WHY="the game runs $(gfr_tool_said), where the Game fix row is not offered: choose one of NotProton's Rosetta tools or its CrossOver 26 tool for the game in Steam, or put the fix beside the game"
   elif ! np_knows_dll_rows; then GFR_WHY="the NotProton in Steam does not load a Windows DLL from a row: update NotProton"
   elif [ ! -f "$NP_SUPPORT/plugin-host.dylib" ]; then GFR_WHY="NotProton's plugin host is not there: update NotProton"
   else
@@ -245,7 +329,7 @@ gfr_status() {
   done < <(gfr_notes)
   [ "$(cat "$GFR_DIR/fix.txt" 2>/dev/null)" = "$(gfr_manifest)" ] || { echo "Why: fix.txt in NotProton's plugins folder is not what this fix writes" >&2; echo half; return; }
   if ! np_knows_dll_rows; then echo "Why: the NotProton in Steam does not load a Windows DLL from a row: update NotProton, or put the fix beside the game" >&2; echo half; return; fi
-  if ! gfr_rosetta; then echo "Why: the game runs $(gfr_tool_said) now, where the Game fix row is not offered and the fix is not loaded: choose one of NotProton's Rosetta tools or its CrossOver 26 tool for the game in Steam, or install the fix beside the game" >&2; echo half; return; fi
+  if ! gfr_ahead && ! gfr_rosetta; then echo "Why: the game runs $(gfr_tool_said) now, where the Game fix row is not offered and the fix is not loaded: choose one of NotProton's Rosetta tools or its CrossOver 26 tool for the game in Steam, or install the fix beside the game" >&2; echo half; return; fi
   rows="$(np_plugins_status | tail -1)"
   [ "$rows" = installed ] || { echo half; return; }
   echo installed
@@ -298,9 +382,34 @@ gfr_folder_word() {
   GFR_INNER=1 /bin/bash "$@" --status 2>/dev/null | /usr/bin/grep -E '^(installed|outdated|absent|half|broken|norecipe|blocked)$' | head -1
 }
 
+# AHEAD OF THE GAME. MGVF_FIX_AHEAD=1 (notproton-game-fixes-ahead.sh): the fix is laid down in
+# NotProton's plugins folder for a game Steam does not have yet, so that a game installed or
+# bought later finds it there. Only what goes into that folder: the fix's own folder, fix.txt,
+# the game's note of the row it uses and the shared rows' file with the game in it. Nothing
+# goes into a prefix or Steam's launch options, which the game does not have yet: the row is
+# switched on once the game is in a Steam library, by the app (RowsByGame), and the tool the
+# game will run under is not asked. Status, install and restore of this part alone; the
+# installer's own way is not asked either, since there is no game folder.
+gfr_ahead() { [ "${MGVF_FIX_AHEAD:-0}" = 1 ]; }
+
+gfr_main_ahead() {
+  case "$1" in
+  --status|status) gfr_status ;;
+  --restore|restore|--remove|remove) gfr_restore || return 1; echo "restored" ;;
+  --install|install)
+    if declare -F gfr_also_install >/dev/null; then
+      echo "error: this fix needs the game's own files as well, so it cannot be laid down before the game" >&2; return 1
+    fi
+    gfr_install || return 1
+    echo "installed" ;;
+  *) echo "error: unknown mode $1" >&2; return 1 ;;
+  esac
+}
+
 gfr_main() {
   local script="$1" mode="$2" way="$3" folder row; shift 3
   [ "${GFR_INNER:-0}" = 1 ] && return 0
+  if gfr_ahead; then gfr_main_ahead "$mode"; exit $?; fi
   case "$way" in --plugin) way=plugin ;; --folder) way=folder ;; "") way="${MGVF_FIX_WAY:-}" ;; *) echo "error: unknown option $way" >&2; exit 1 ;; esac
   case "$way" in plugin|folder|"") ;; *) echo "error: MGVF_FIX_WAY is plugin or folder" >&2; exit 1 ;; esac
   case "$mode" in

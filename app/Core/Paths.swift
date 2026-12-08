@@ -22,6 +22,8 @@ enum Paths {
     static var catalogs: URL { support.appendingPathComponent("catalog") }
     /// The Wine modules' catalogs, kept apart from the fixes'.
     static var modules: URL { support.appendingPathComponent("modules") }
+    /// The downloaded catalogs of NotProton plugins (CatalogKind.plugins), each under its version.
+    static var plugins: URL { support.appendingPathComponent("plugins-catalog") }
     static var settings: URL { support.appendingPathComponent("automatic.json") }
     static var state: URL { support.appendingPathComponent("agent-state.json") }
     static var installLock: URL { support.appendingPathComponent("installer.lock") }

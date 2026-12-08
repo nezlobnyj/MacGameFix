@@ -217,6 +217,9 @@ struct Prefix: Hashable, Identifiable, Sendable {
 
 enum FixState: Equatable {
     case unknown, installed, outdated, absent, half, broken, noCarrier, noRecipe, blocked
+    /// Its installer says the fix is not needed where the game runs now, and nothing of it is
+    /// in place (a codec-only fix where MacGameFix's Video codecs row plays the videos).
+    case notNeeded
 
     var label: String {
         switch self {
@@ -229,6 +232,7 @@ enum FixState: Equatable {
         case .noCarrier: return "Cannot be fixed here"
         case .noRecipe: return "No recipe for this build yet"
         case .blocked: return "Cannot be installed here"
+        case .notNeeded: return "Not needed here"
         }
     }
 }
@@ -270,6 +274,9 @@ struct Hit: Identifiable {
         if state == .noCarrier {
             return "The installer found nothing in this folder for the fix to ride on."
         }
+        if state == .notNeeded {
+            return note ?? "The installer says the fix is not needed where the game runs now."
+        }
         if state == .noRecipe {
             return "MacGameFix waits for a recipe for " + (build.map { "the game's build \($0)" } ?? "the game's new build")
                 + "; a catalog update brings it."
@@ -293,10 +300,11 @@ struct Hit: Identifiable {
     }
 
     /// Whether Keep can be turned on: not for a row that is blocked, but for
-    /// one waiting for a recipe, which the agent installs once it comes. A
+    /// one waiting for a recipe, which the agent installs once it comes, and one
+    /// not needed where the game runs now, which it puts back if that changes. A
     /// kept row can always be turned off.
     /// A fix installed only from the window (Game.byHand) is never kept.
-    var keepable: Bool { game.byHand == nil && (blocker == nil || state == .noRecipe) }
+    var keepable: Bool { game.byHand == nil && (blocker == nil || state == .noRecipe || state == .notNeeded) }
 
     /// Whether the row can be selected: one that is not blocked, and one
     /// waiting for a recipe, which Remove Selected may still clear of the
@@ -324,19 +332,42 @@ struct CatalogManifest: Codable, Equatable {
     var notes: String?
 }
 
-/// The two catalogs a release carries, each signed and versioned on its own, so
+/// The three catalogs a release carries, each signed and versioned on its own, so
 /// that new Wine modules for a new CrossOver come without touching the game
-/// fixes, and the other way round. Each has its own setting for updates.
+/// fixes, and the other way round, and a NotProton plugin without either. The fixes
+/// and the Wine modules each have a setting for updates; the plugins follow the fixes'.
+/// The plugins' catalog is from 2026-12-08: a release from before has none, and an app
+/// from before does not look for it.
 enum CatalogKind: String, CaseIterable {
-    case fixes, modules
+    case fixes, modules, plugins
 
     /// The manifest's name, in the bundle and among a release's assets; the
     /// zip and the signature share the stem (catalog.zip, modules.json.sig).
-    var stem: String { self == .fixes ? "catalog" : "modules" }
+    var stem: String {
+        switch self {
+        case .fixes: return "catalog"
+        case .modules: return "modules"
+        case .plugins: return "plugins"
+        }
+    }
     /// Where downloaded catalogs of this kind go, each under its version.
-    var store: URL { self == .fixes ? Paths.catalogs : Paths.modules }
+    var store: URL {
+        switch self {
+        case .fixes: return Paths.catalogs
+        case .modules: return Paths.modules
+        case .plugins: return Paths.plugins
+        }
+    }
     /// For the lines the agent and the window write.
-    var noun: String { self == .fixes ? "fixes" : "Wine modules" }
+    var noun: String {
+        switch self {
+        case .fixes: return "fixes"
+        case .modules: return "Wine modules"
+        case .plugins: return "NotProton plugins"
+        }
+    }
+    /// What a catalog taken is called: "New fixes installed", "New Wine modules are ready".
+    var news: String { "New " + noun }
 }
 
 enum Catalog {
@@ -642,6 +673,7 @@ enum Updater {
     /// are up to date.
     static func check(_ kind: CatalogKind = .fixes, from source: URL? = Updater.source,
                       publicKey key: String = Updater.key) async throws -> (version: Int, notes: String?)? {
+        guard try await offers(kind, source) else { return nil }
         let (manifest, _, _, _) = try await signedManifest(kind, source, key: key)
         guard manifest.version > (Catalog.active(kind).manifest?.version ?? 0) else { return nil }
         try requireSupportedApp(for: manifest)
@@ -655,12 +687,15 @@ enum Updater {
     @discardableResult
     static func update(_ kind: CatalogKind = .fixes, from source: URL? = Updater.source,
                        publicKey key: String = Updater.key) async throws -> String {
+        guard try await offers(kind, source) else {
+            return "The \(kind.noun) are up to date (catalog \(Catalog.active(kind).manifest?.version ?? 0))."
+        }
         let (manifest, manifestData, signatureData, zipURL) = try await signedManifest(kind, source, key: key)
         let active = Catalog.active(kind).manifest?.version ?? 0
         guard manifest.version > active else { return "The \(kind.noun) are up to date (catalog \(active))." }
         try requireSupportedApp(for: manifest)
         let zip = try await fetch(zipURL)
-        guard hex(SHA256.hash(data: zip)) == manifest.zipSHA256 else { throw Failure.hash("catalog.zip") }
+        guard hex(SHA256.hash(data: zip)) == manifest.zipSHA256 else { throw Failure.hash("\(kind.stem).zip") }
 
         let fm = FileManager.default
         let store = kind.store
@@ -668,11 +703,11 @@ enum Updater {
         let staging = store.appendingPathComponent(".staging-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        let zipFile = staging.appendingPathComponent("catalog.zip")
+        let zipFile = staging.appendingPathComponent("\(kind.stem).zip")
         try zip.write(to: zipFile)
         let files = staging.appendingPathComponent("files")
         guard ProcessRunner.runSilent("/usr/bin/ditto", ["-x", "-k", zipFile.path, files.path]) == 0 else {
-            throw Failure.hash("catalog.zip")
+            throw Failure.hash("\(kind.stem).zip")
         }
 
         // Exactly the files the signed catalog names, flat, each with its hash.
@@ -724,8 +759,17 @@ enum Updater {
                 try? fm.removeItem(at: store.appendingPathComponent(String(old)))
             }
         }
-        return kind == .fixes ? "New fixes installed: catalog \(manifest.version)."
-            : "New Wine modules installed: catalog \(manifest.version)."
+        return "\(kind.news) installed: catalog \(manifest.version)."
+    }
+
+    /// Whether the release has a catalog of this kind at all. One from before the plugins'
+    /// catalog has none, which is nothing newer and no failure; a release without the fixes'
+    /// or the modules' is still one.
+    private static func offers(_ kind: CatalogKind, _ source: URL?) async throws -> Bool {
+        guard kind == .plugins else { return true }
+        let name = "\(kind.stem).json"
+        if let source { return FileManager.default.fileExists(atPath: source.appendingPathComponent(name).path) }
+        return try await release().assets.contains { $0.name == name }
     }
 
     private static func assets(_ kind: CatalogKind, _ source: URL?) async throws -> (URL, URL, URL) {
@@ -891,7 +935,7 @@ enum Fixer {
 
     private static let installerStates: [String: FixState] = [
         "installed": .installed, "outdated": .outdated, "broken": .broken, "half": .half,
-        "absent": .absent, "norecipe": .noRecipe, "blocked": .blocked
+        "absent": .absent, "norecipe": .noRecipe, "blocked": .blocked, "notneeded": .notNeeded
     ]
 
     /// "norecipe" is the word of an installer made for each build of the game

@@ -356,7 +356,7 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
         // the window, above.
         menu.addItem(note(state.updateSummary))
         let lookNow = action("Look at the Games Now", #selector(lookNow))
-        let check = action(state.waiting != nil || state.waitingModules != nil ? "Install the Update" : "Check for Updates",
+        let check = action(state.catalogsWait ? "Install the Update" : "Check for Updates",
                            #selector(checkNow))
         lookNow.isEnabled = !looking && !lines.isEmpty
         check.isEnabled = !looking

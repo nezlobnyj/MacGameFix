@@ -96,6 +96,8 @@ final class Model: ObservableObject {
     @Published var lastLook: Date?
     @Published var waitingCatalog: Int?
     @Published var waitingModules: Int?
+    @Published var waitingPlugins: Int?
+    @Published var waitingPluginsNotes = ""
     @Published var waitingNotes = ""
     @Published var waitingModulesNotes = ""
     @Published var appOffer: AppUpdate.Offer?
@@ -130,6 +132,7 @@ final class Model: ObservableObject {
     var padWritten = false
     var appManagementChecked = false
     @Published var modulesVersion = 0
+    @Published var pluginsVersion = 0
     var resources = URL(fileURLWithPath: ".")
     var modulesDir = URL(fileURLWithPath: ".")
 
@@ -232,6 +235,7 @@ final class Model: ObservableObject {
         modulesDir = modules.dir
         engineBuilds = Engine.builds(in: modules.dir)
         modulesVersion = modules.manifest?.version ?? 0
+        pluginsVersion = Catalog.active(.plugins).manifest?.version ?? 0
         catalogVersion = manifest?.version ?? 0
         logEvent("Loaded catalog v\(catalogVersion) (\(games.count) fixes), Wine modules v\(modulesVersion).")
     }

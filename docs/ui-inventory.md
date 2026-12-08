@@ -1,34 +1,5 @@
 <!-- Working reference for writing the user guide, read at the fix-works-report branch, based on 2a83427 (MacGameFix 1.5.6): the app's source with that branch's own edits. Strings are quoted from the code; file:line refer to app/. The line references of what was here before were carried to this state through each file's diff and spot-checked, and the new ones read at it. Regenerate it when the UI changes; it is not the guide itself. -->
 
-## Library presentation and local reports
-
-Games has one search/filter/scan toolbar, regular-weight game names with the
-same artwork cell as Game Feel and Report, and a Local/Steam Source column.
-The redundant heading, installed/patch counts, local-path footer and global
-bottom status row are removed. Report uses the shared library, including local
-shortcut games. It preserves each shortcut's exact executable and originating
-bottle and labels local report identities without calling them Steam apps.
-
-## Games library update (2026-11-13)
-
-Games and Game Feel share the discovered installed library. Steam manifests,
-CrossOver shortcuts from its `ProgramsFolderPath` preference, and manually found
-supported patch installations feed the shared snapshot. Shortcut executable
-names and declared catalog layouts locate non-Steam patches; prefix patches use
-the originating bottle. Duplicate Steam/shortcut installations retain their Steam
-profile identity and exact shortcut launch source.
-
-Games has a leading play-icon Launch column, followed by Game, Patch, Requires,
-Keep applied, Actions and Goes into. Games, Game Feel and Report tables share
-the common window content side inset. Actions provides Install/Update/Repair/Reinstall, Install & Keep Applied,
-and Remove. Installer status remains authoritative. Supported Patches opens a
-searchable dialog with purpose, requirements, testing status and instructions for
-the complete catalog. Game Feel provides per-game configuration without launch
-controls. Its game list uses each CrossOver shortcut's bundled icon or cached
-Steam artwork, omitting the icon when neither is available. Settings displays
-the configured Programs and bottle paths.
-
-
 # MacGameFix 1.5.6: everything a user can see and do
 
 Read from all nine Swift files, the README and the GitHub issue forms the app opens, at the fix-works-report branch, based on 2a83427 (version 1.5.6, `build-app.sh:55`).
@@ -60,7 +31,7 @@ Wherever a quoted string is built from a value, `<…>` stands for that value.
 | 2 | "Wine Modules" | always | The patched Wine modules that go into CrossOver apps and NotProton runners, and their updates |
 | 3 | "Game Feel" | only while `padAvailable` | DualSense options for every game and for each game |
 | 4 | "Report" | always | Every Steam game on the Mac, to make a report about one that doesn't work |
-| 5 | "Settings" | always | Background agent, Game Mode, game-fix updates, recent agent events, folders searched, the log |
+| 5 | "Settings" | always | Background agent, game-fix updates, recent agent events, folders searched, the log |
 
 - **When Game Feel appears:** at least one CrossOver row must be "Installed" or "Older modules: install again", and that build's modules must include `unix/winebus.so` (577-582).
   - The CrossOver rows are only filled in after the first game scan. So on a Mac that has the modules, the Game Feel tab shows up a few seconds after launch.
@@ -189,6 +160,16 @@ Wherever a quoted string is built from a value, `<…>` stands for that value.
   - Tooltip: "For one selected game whose fix is not installed: saves its fix report and opens a new issue on GitHub that says the game works without the fix, with the game and the versions filled in. Remove the fix and play the moment it was for first."
 - Either button runs the game's installer with `--status` (once per chosen prefix for a fix that needs one), reads the game folder as the Report tab does, then opens the Save panel (section 3, E) and, once the file is saved, the form in the browser (749-771). Cancel in the Save panel opens no form. When that `--status` gives another state than the one the button needs (a game update took the fix away, or the agent put it back, since the row was last read), nothing is saved and no form opens: the row takes the new state, which turns the button off, and the status line says why (760-767).
 - They sit under the table rather than in the button row: the comment at 1047-1049 gives the measured widths (seven buttons about 790 pt against the 688 pt the window's least width leaves).
+
+**A program in a game's prefix: the "Prefix" menu and the row's context menu** (PrefixRunner.swift; `Model.runInPrefix`, `PrefixRunItems`, `PrefixRunMenu`)
+- Under the table, before "It Works…": a **"Prefix"** menu when exactly one row is selected and that game has a Steam Play prefix (`steamapps/compatdata/<appid>/pfx`). Tooltip: "Run a Windows program, such as a mod installer or a mod manager, in <game>'s NotProton prefix."
+- The same items in the row's context menu (right click on a row whose game has a Steam Play prefix, even one that cannot be selected).
+- **"Run a Program in This Game's Prefix…"**: an Open panel limited to exe, msi, bat and cmd, opening in the folder of the program last run for the game, else in the game's folder; prompt "Run", message "Choose a Windows program (exe, msi, bat or cmd) to run in <game>'s prefix, with the runner the game uses." Tooltip: "Runs a Windows program, such as a mod installer or a mod manager, inside this game's NotProton prefix with the runner the game uses. Quit the game first."
+- **"Run <file name> Again"**: when a program was started for the game before and is still there; its tooltip is the program's path.
+- Both are disabled while the app is busy. CrossOver bottles get neither: running a program in one goes through CrossOver's own launcher.
+- The status line: "Started <file> in the game's prefix, with CrossOver <build> (FEX|Rosetta)." Or, nothing started: "<game>: <why>", one of: "The game has no prefix yet. Start it once from Steam first."; "MacGameFix cannot tell which NotProton runner this game uses. Start it once from Steam with NotProton first."; "The game's runner (CrossOver build <build>) is not in NotProton's runners. Start the game once from Steam, or set its tool up again in NotProton."; "NotProton is setting the game's prefix up. Wait for it, or quit the game first."; "The game, or another program, is running in this prefix. Quit it first."; "<file> is not a Windows program. Pick an exe, msi, bat or cmd file."; "<file> is no longer at <folder>." The same line goes to Settings › Log.
+- The runner: the game's tool in Steam's `config/config.vdf` (CompatToolMapping, the game's own, else "0", Steam's default), whose `compatibilitytools.d/<tool>/build` and `flavor` name NotProton's `runners/crossover-<build>/CrossOver` and FEX's or Rosetta's loader and wineserver; a tool that says neither falls back to the prefix's `notproton-build` and the machine of its `ntdll.dll`. The environment is NotProton's Run Program…'s: CX_ROOT, CX_HOME, WINELOADER, WINESERVER, WINEDLLPATH, WINEPREFIX, WINEMSYNC (the prefix's `notproton-msync`), PATH; the program starts in its own folder; an msi goes through `msiexec /i`.
+- What a run printed goes to `~/Library/Application Support/MacGameFix/prefix-runs/<appid>.log`; the program last started per game is in `prefix-programs.json` beside it.
 - The table has no context menu, so neither button is offered on a right click.
 
 **The fix report** (`FixReport`, Probe.swift:569-1049)
@@ -231,7 +212,7 @@ One row per CrossOver app (in /Applications and ~/Applications) and per NotProto
   - Row tooltip: the install's root path (2089).
 
 Below the rows:
-- Empty state: "Looking…" or "No CrossOver or NotProton runner found." (1164-1166)
+- Empty state: "Looking…", "No CrossOver or NotProton runner found.", or, when the only ones found are NotProton runners the improvement has nothing for, "Nothing to install here. In NotProton each game gets this from its own options." Such a runner has no row; a CrossOver app without modules keeps its greyed row.
 - Toggle **"New CrossOver builds too"** (default on). Tooltip: "With updates on Automatic: when NotProton adds a runner for a new CrossOver build and there are modules for it, they go there too, once a runner that is on has them." (1167-1171)
 - Buttons, all disabled while busy (1172-1183):
   - **"All"** / **"None"**: each shows a confirmation alert, then installs into or removes from every row that has modules and is not already in that state.
@@ -294,47 +275,37 @@ Below the rows:
   - Tooltip: "What stands beside the battery in the menu bar. With no controller connected, the gamepad stays if it is chosen; otherwise the raccoon shows."
 - For each kept game whose folder is gone: "<name>: folder gone" in orange, with a **"Stop Keeping It"** button that removes the game from the kept list (2118-2124).
 
-**"Game Mode"** (2127-2143)
-- Toggle **"Game Mode for CrossOver's games"** (default off).
-  - Tooltip: "macOS turns Game Mode on for a game in full screen whose app says it is a game. A game in CrossOver runs from a copy of Wine that does not say so; with this on, it runs from one that does, kept in MacGameFix's folder. CrossOver itself is not changed, and turning this off takes it all away."
-- When on, a coverage line follows (GameMode.swift:266-277): "For <CrossOver name> (Intel and FEX), …." or "No CrossOver of a release this was checked with: 26.1, 26.3, Preview 20261006, 20261015 or 20261111 (27.0.0.41303)."
-  - The line only fills in after the toggle is flipped, or after a CrossOver scan with Game Mode on (195-199, 814-819).
-- Footer: "Play in full screen: the green button, or Control-Command-F. Game Mode also doubles what a wireless controller's Bluetooth link carries, which a DualSense's haptics need."
-
-**"Fans"** (Improvements tab, after Game Mode)
-- Header: fan symbol, "Fans", and "Ramps the fans to 100% over 10 seconds for selected games, then restores macOS automatic control." No redundant On/Off summary.
-- **"Enable game fan control"** row: **"Select Games…"** sits immediately beside the global switch. The button is disabled when fan control is off or the app is busy; the switch is disabled while busy.
-  - The existing switch installs/removes the helper, using macOS's administrator prompt. Selecting games does not itself install the helper.
-  - Native sheet titled **"Select Games for Fan Override"**: searchable executable checkboxes, **"Add Executable…"**, **"Cancel"**, **"Save"**, and persistent selections. An empty selection leaves native automatic control, except separate NotProton opt-ins.
-- **"This MacGameFix carries a newer helper"** and **"Update…"** appear only for an outdated helper.
-- **"Last helper report:"** presents the last log event in readable language. Tooltip includes its original timestamp/message and explains that it is not a live heartbeat. The visible tab refreshes the log tail every two seconds.
-- Installation/removal errors appear in red.
-- Footer: "Only selected games override automatic fan control. With no games selected, macOS controls the fans unless a NotProton launch explicitly uses MGF_FANS=max. Selections are saved for future launches."
-- Removed the standalone `MGF_FANS=max` and processor-count rows; NotProton tuning remains documented in README.
-- Improvement headers throughout this tab omit the redundant **"On"**, **"Off"**, and **"On in X of Y"** counts. Per-install switches and actions remain.
+**"Fans"** (Improvements tab)
+- Header: fan symbol, "Fans", "macOS raises the fans about a minute late; by then it has cut the processor to less than half its speed. With the fans already turning, it does not.", and "On" or "Off".
+- Toggle **"Enable Fans at full speed"** (default off): it turns the function on, and a game is switched in NotProton. Under it, always: "Needed for the Max fan speed option in NotProton: without it, the option is not offered. It installs a helper that runs as administrator from the Mac's start, in /Library/PrivilegedHelperTools with its LaunchDaemon, and the option in NotProton. macOS asks for your password. Off removes them." On installs the helper and off removes it; either way macOS shows its own password prompt, and cancelling it changes nothing. Disabled while the app is busy.
+  - Tooltip: "Installs a small helper that turns both fans to their maximum when a game that asks for it starts, and hands them back to macOS when it closes. A game asks with "Max fan speed" switched on in its NotProton options (MGF_FANS=max in its Steam launch options does the same). macOS asks for your password, because only an administrator can set the fans. It can only raise them."
+- **"This MacGameFix carries a newer helper"** with **"Update…"**, in orange, when the installed helper's version is older than the one in the app (the helper answers `--version`; another build of the same version is left alone).
+- With the helper in place, its last log line when there is one.
+- An error from installing or removing, in red.
+- Footer: "Once enabled, turn it on for each game in NotProton's options for that game, under MacGameFix / Performance: Max fan speed. A game that runs hot can also be shown fewer processors there. For the games NotProton runs. Apple silicon only." The two lines that gave the variables to type (`MGF_FANS=max`, `NOTPROTON_ENV_WINENCPU=8`) went on 2026-11-28: both are NotProton rows now.
 
 **"Shaders"** (Improvements tab, after Fans)
 - Header: stacked-squares symbol, "Shaders", "A game compiles each shader the first time it draws with it, and should not have to do it twice.", and "On" or "Off".
 - Toggle **"Keep each game's compiled shaders whole"** (default on).
-  - Tooltip: "macOS keeps the shaders a game compiled in one of four files, and hands the game whichever is free at its next start: sometimes an empty one, and the game compiles them all again. With this on, once a game is closed its fullest file is copied over the other three, so every start finds them. The copies take no space of their own."
+  - Tooltip: "macOS keeps the shaders a game compiled in one of several files, and hands the game whichever is free at its next start: sometimes an empty one, and the game compiles them all again. With this on, once a game is closed its fullest file is copied over the others, so every start finds them. The copies take no space of their own."
 - With the toggle on, a line: "<n> game(s) with compiled shaders, <m> kept whole. A game is done once it is closed.", or "No game NotProton runs has compiled shaders yet." Turning the toggle on does the copies at once for every game that is closed; opening the tab only counts.
 - Footer: "For the games NotProton runs. Done from the menu bar while a game is closed; nothing is compiled, and nothing of CrossOver's own cache is touched."
 
-**"Updates"**: one choice and one check for everything a release brings (MacGameFix itself, the game fixes, the Wine modules).
+**"Updates"**: one choice and one check for everything a release brings (MacGameFix itself, the game fixes, the Wine modules, the NotProton plugins).
 - Picker **"Updates"**: "Automatic" / "Ask first" / "Off" (default Automatic).
-  - Tooltip: "MacGameFix, its game fixes and its Wine modules, looked for <how often, as below>. Automatic takes the fixes and the modules as they come and downloads a new MacGameFix, which starts when you choose Relaunch. “Ask first” tells you, and takes nothing until you choose Update. Off does not look."
+  - Tooltip: "MacGameFix, its game fixes, its Wine modules and its NotProton plugins, looked for <how often, as below>. Automatic takes the fixes, the modules and the plugins as they come and downloads a new MacGameFix, which starts when you choose Relaunch. “Ask first” tells you, and takes nothing until you choose Update. Off does not look."
   - A settings file from an older MacGameFix may hold one choice for the fixes and another for the modules: the more careful of the two becomes the one choice, and is written back, when the window opens.
-- **"MacGameFix <version>"**, with two lines below it, "Fixes: catalog <number>, of <date>" and "Wine modules: catalog <number>, of <date>" (a catalog's version is the moment it was built, and the number is how release notes and reports name it), and **"Check Now"**.
-  - Tooltip: "The MacGameFix that is running and the two catalogs in use. A catalog's version is the moment it was made: the number a release's notes and a report name it by."
-  - "Check Now" looks now and takes what is new: both catalogs are installed whatever the choice says, and a newer MacGameFix is downloaded and checked.
+- **"MacGameFix <version>"**, with three lines below it, "Fixes: catalog <number>, of <date>", "Wine modules: catalog <number>, of <date>" and "NotProton plugins: catalog <number>, of <date>" (a catalog's version is the moment it was built, and the number is how release notes and reports name it), and **"Check Now"**.
+  - Tooltip: "The MacGameFix that is running and the three catalogs in use. A catalog's version is the moment it was made: the number a release's notes and a report name it by."
+  - "Check Now" looks now and takes what is new: every catalog is installed whatever the choice says, and a newer MacGameFix is downloaded and checked.
 - **"Looks for updates"**, a pop-up: "Every 10 minutes", "Every hour" (the default) or "Once a day". It writes `updateMinutes` in `automatic.json`, which the agent reads at each pass, so the next one already goes by it. Another value written into the file by hand is kept and offered as a fourth choice in the same words ("Every 2 hours"); nothing under 10 minutes is taken. With the choice above at Off it is not a pop-up: it reads "Never".
-- **"Last looked"**: the day and time anything new was last looked for, by the menu bar's agent or by this window, or "Not yet". It is the latest of the three questions (fixes, Wine modules, MacGameFix), which one pass asks together. The window reads it again when Settings opens, after its own checks, and every ten minutes. (`--updates-report` prints it as `looked | …`.)
-  - Tooltip: "How often MacGameFix asks whether anything is new: the app, the fixes and the Wine modules are asked about together. What is found is taken or told as the choice above says."
+- **"Last looked"**: the day and time anything new was last looked for, by the menu bar's agent or by this window, or "Not yet". It is the latest of the four questions (fixes, Wine modules, NotProton plugins, MacGameFix), which one pass asks together. The window reads it again when Settings opens, after its own checks, and every ten minutes. (`--updates-report` prints it as `looked | …`.)
+  - Tooltip: "How often MacGameFix asks whether anything is new: the app, the fixes, the Wine modules and the NotProton plugins are asked about together. What is found is taken or told as the choice above says."
 - One line below, in orange while something waits, with the notice's own words ("An update is available: <what>." or "MacGameFix <version> is ready. Relaunch to finish updating."), otherwise what the last check said ("Everything is up to date.").
-- Footer: "One update brings everything: MacGameFix, the game fixes and the Wine modules."
+- Footer: "One update brings everything: MacGameFix, the game fixes, the Wine modules and the NotProton plugins."
 
 **The notice above the tabs** (`UpdateBanner`), in every tab, only while something waits:
-- "An update is available: <MacGameFix <version>, new fixes, new Wine modules>." with **"Update"**: takes the catalogs that wait and downloads the new MacGameFix.
+- "An update is available: <MacGameFix <version>, new fixes, new Wine modules, new NotProton plugins>." with **"Update"**: takes the catalogs that wait and downloads the new MacGameFix.
 - "Downloading MacGameFix <version>…" while it comes.
 - "MacGameFix <version> is ready. Relaunch to finish updating." with **"Relaunch"**: puts the new app in this one's place, starts the menu bar item from it and opens it.
 - The one button is **"Relaunch"** only for a new MacGameFix, downloaded and checked, with no catalog waiting, and always then. New fixes or Wine modules never have it: they are in use once taken. With a catalog waiting beside a downloaded MacGameFix the button is "Update" first, and "Relaunch" follows. (`UpdateWords.step`; `--updates-report [--downloaded]` prints the line and the button for the tests.)
@@ -357,8 +328,10 @@ Below the rows:
 
 **"Log"**, a disclosure group (2204-2214)
 - Monospaced, selectable text, 160 pt tall.
-- Lines include "▸ <game> — <folder>", "  into the <prefix>", the installer's output indented, "▸ Wine modules — <name> — <root>", "The report could not be saved: …", and "Could not start the agent: …".
-- **The log is kept in memory only** (37, 307). It holds what this window ran and is lost when the window closes. The README and `game-fix.yml` both tell users to copy lines from Settings › Log, so the guide should say to copy them before closing the window.
+- Empty, it says so in place of the box: "Nothing yet. What this window installs, removes or switches is listed here, until it is closed."
+- One list for every tab (`WindowLog`): "▸ <what>", then what was said of it, indented. Games: "▸ <game> — <folder>", "  into the <prefix>", the installer's output. Improvements: "▸ Wine modules — <name> — <root>", "▸ NotProton plugins — install <plugin>" (or "remove <plugin>", "install all"), "▸ Fans — helper installed", "▸ Shaders kept whole — on". Native: "▸ <port>" with "Build started.", "Built.", what stopped a build, "Added to Steam…", and what the tab says of an installer. Game Feel: "▸ <game> — Game Feel options saved", "▸ Game Feel — options for every game saved", "▸ <game> — DualSense controllers in this game, on". Also "The report could not be saved: …" and "Could not start the agent: …".
+- The same thing done again at once with nothing said of it (a slider being dragged) is listed once. (`--window-log-report` prints the empty line and three things done, for the tests.)
+- **The log is kept in memory only** (`WindowLog`). It holds what this window ran and is lost when the window closes. The README and `game-fix.yml` both tell users to copy lines from Settings › Log, so the guide should say to copy them before closing the window.
 
 ---
 
@@ -456,6 +429,10 @@ Below the rows:
 - **Header**: a cover and the name, then:
   - "In blue, or marked with a dot, what is this game's own; the rest follows every game's." If the game has a preset, the end reads "the suggested settings, then every game's."
   - "They apply under NotProton, from the game's next start; the trigger effects while it runs. A CrossOver bottle does not tell the modules which game runs, so there every game's settings apply."
+- **"DualSense controllers in this game"**, the first row, where NotProton is installed: NotProton's row of that name for this game, read from the game's launch options in Steam. MacGameFix switches it on by itself, once, for every Steam game on a tool the row is for, while Steam is closed (`RowsByGame.swift`).
+  - "On", with **"Turn Off"** when Game Feel switched it on; "Off" with **"Turn On"**. Both write the game's launch options in Steam, and with Steam open they say "Steam is open. Quit it, then turn it on. Nothing was changed." in orange under the row.
+  - "Not installed: Improvements, NotProton plugins" when the plugin is not in NotProton; "For NotProton's Preview tools; this game runs on <tool>" for a game on another tool; "Turn it on in the game's NotProton options in Steam" for a game added to Steam.
+  - Tooltip: "The row loads the controls into this game; off, a NotProton runner that keeps CodeWeavers' files gives the game the pad as Wine does, and the settings below do not reach it."
 - **Options**: the same option rows, haptics grid, trigger grid and both try rows as sheet F.
   - One row is here alone, after "Show the Edge as a standard DualSense": toggle **"Show the pad as a DualShock 4"**, with the caption "For a game whose controller code knows only the PS4 pad, such as Mortal Kombat 11, which vibrates through it (played on 2026-10-22). The pad is shown to the game as a DualShock 4 on a cable, over Bluetooth too." (1588-1595). It writes `pad_as=dualshock4`, `bluetooth=wired`, `edge=edge` and an XInput line to the game's `pad.d/<appid>.conf`, whatever the Bluetooth and Edge rows held: `edge=edge` so that every game's `edge=dualsense` does not name the pad's audio device a DualSense's, and `xinput=off`, or `xinput=rumble` when the picker below says so (PadOptions.ds4XInputRumble); turned off again, the `pad_as` line goes and the Bluetooth and Edge rows' values come back (Pad.swift:107-148). Sheet F never shows it, and every game's settings never carry it (Pad.swift:471-473).
   - While it is on, "Bluetooth as a cable" shows on and "Show the Edge as a standard DualSense" shows off, both greyed out (1523, 1566-1587); the Bluetooth caption reads "On while the pad is shown as a DualShock 4: the game sees a DualShock 4 on a cable." and the Edge caption "Off while the pad is shown as a DualShock 4: the game sees a DualShock 4, whichever pad it is." The "XInput" picker offers "Off" and "Its rumble on the motors" only, the game's own choice (Off unless asked; 1537-1544, 1596-1600), with the captions "XInput gets nothing. A game that rumbles through the DualShock 4, as Mortal Kombat 11 does, needs nothing more." and "For a game that shows PlayStation buttons through the DualShock 4 but rumbles only through XInput: its rumble goes to the motors. No game played has vibrated through it: Crysis 2 Remastered, played with it on 2026-10-22, sent XInput no rumble." (1546-1554). The "Full motor power on the Edge" caption reads "Shown as a DualShock 4, the game cannot set the motor power: a DualShock 4 has none. This claims it at full for either pad." (1575-1576). The table's "Settings" column says "shown as a DualShock 4", drops the Bluetooth and Edge words, and gives XInput as "XInput's rumble" or "no XInput" (Pad.swift:155-180).
@@ -555,12 +532,10 @@ It only exists while the agent runs: "Run from the menu bar" is on.
 - "Open App Management…" (1157)
 - "Done" in the Report sheet, the Every Game's Settings sheet and the per-game sheet (1396, 1925, 2051)
 
-The "Control-Command-F" in the Game Mode footer is advice for full screen in games, not an app shortcut.
-
 **Command-line flags**, all in one binary (2264-2514):
 - `--agent`: the menu bar agent
 - `--review`: opens the window with only the games to review
-- One-off commands that print or write and then exit: `--agent-once`, `--menu-report`, `--pad-write`, `--pad-export <file>`, `--pad-report`, `--games-report` (named in the README), `--game-mode-keep|--game-mode-remove|--game-mode-report`, `--engine-report`, `--pad-game-report <appid> <path>`, `--probe-report <appid> <path> [symptom]`, `--probe-games`, `--pad-share-url <appid>`, `--pad-vibrates-url <appid>`, `--fix-report <game name> <path> [works|without]`, `--fix-works-url <game name>`, `--works-without-url <game name>`, `--engine-install|--engine-remove <root>`, `--update-from <dir> [--pubkey --kind modules]`, `--updates-report [--downloaded]`, `--new-signing-key <file>`, `--make-catalog <out> --key <file> [--from]`
+- One-off commands that print or write and then exit: `--agent-once`, `--menu-report`, `--pad-write`, `--pad-export <file>`, `--pad-report`, `--games-report` (named in the README), `--plugin-packages`, `--plugin-package <id> <folder>`, `--engine-report`, `--pad-game-report <appid> <path>`, `--probe-report <appid> <path> [symptom]`, `--probe-games`, `--pad-share-url <appid>`, `--pad-vibrates-url <appid>`, `--fix-report <game name> <path> [works|without]`, `--fix-works-url <game name>`, `--works-without-url <game name>`, `--engine-install|--engine-remove <root>`, `--update-from <dir> [--pubkey --kind modules]`, `--updates-report [--downloaded]`, `--new-signing-key <file>`, `--make-catalog <out> --key <file> [--from]`
   - `--fix-report`, `--fix-works-url` and `--works-without-url` (2404-2433) find the game in Games by its catalog name and ask its installer, as the window does. Each refuses as its button would, printing "<game>: <state>; <It Works…|Works Without the Fix…> needs <Installed|Not installed>" and exiting 1, and writes the report or prints the form's link otherwise. The rule is the buttons' own (`FixReport.target`). They have no window: `MACGAMEFIX_SESSION_LOG`, a file standing for Settings › Log, gives the game's blocks to the report and the log field as the window's log would (2400-2403); without it, the report's Settings › Log section says none. The tests use it.
 
 **Background agent** (`--agent`)
@@ -588,7 +563,7 @@ The "Control-Command-F" in the Game Mode footer is advice for full screen in gam
   - **Runners in "Automatic" mode** get the modules installed once that CrossOver's games are closed: "Wine modules updated in / put back in / installed in the new <name>."
   - A failed install gives "The Wine modules could not go into <name>: <last line>."
 
-*Game Mode.* If it is on, the links are put back.
+*Game Mode.* MacGameFix has no switch for it since 2026-11-28 (NotProton does it for its games). What the switch left on a Mac where it was on, the links and the helper apps, is taken away once (GameMode.swift), and the agent's output says "Game Mode for CrossOver's games is no longer part of MacGameFix: its links and helper apps were taken away".
 
 *Shaders.* If it is on, for each game NotProton runs whose four Metal cache files differ and are held by no process, the fullest is copied over the others (ShaderCache.swift). The agent's output has a line for each: "<bundle>: the fullest shader cache copied over <n> other(s)". Nothing is shown in the window or as a notification.
 
@@ -622,7 +597,7 @@ The "Control-Command-F" in the Game Mode footer is advice for full screen in gam
 
 | Path | Contents |
 |---|---|
-| `automatic.json` | Settings: kept games, update modes, which CrossOvers are on or off, battery and icon choice, Game Mode, last-seen date |
+| `automatic.json` | Settings: kept games, update modes, which CrossOvers are on or off, battery and icon choice, last-seen date |
 | `agent-state.json` | The agent's memory and its events |
 | `installer.lock` | Lock so the window and the agent never run an installer at once |
 | `catalog/<version>/`, `catalog/current` | Downloaded fixes catalogs; two versions are kept |
@@ -633,13 +608,13 @@ The "Control-Command-F" in the Game Mode footer is advice for full screen in gam
 | `pad.conf` | Every game's options. First line: "# Written by MacGameFix (Game Feel); read by its Wine modules. Edit it there.". Keys: `bluetooth`, `motor_power`, `edge`, `haptics_gain_cable`, `edge_haptics_gain_cable`, `haptics_gain_bluetooth`, `edge_haptics_gain_bluetooth`, `xinput`, `rumble`, `trigger_r2`, `trigger_l2`, `trigger_r2_with_l2`, `trigger_l2_with_r2`, `trigger_r2_replace`, `trigger_l2_replace`, `diagnostics=on` (Pad.swift:119-148, 528-548) |
 | `pad.d/<appid>.conf` | One game's differing lines and its Diagnose setting, headed "# <name>"; for a game shown as a DualShock 4 also `pad_as=dualshock4`, `bluetooth=wired`, `edge=edge` and its XInput line (Pad.swift:107-148). Removed when no longer needed |
 | `pad-exes.conf` | Exe name to app ID, for CrossOver bottles (Pad.swift:768-834) |
-| `GameMode/<app> <build> <arch>/CrossOver Game.app` and `GameMode/scan.json` | Game Mode's helper apps (GameMode.swift:37, 61-64, 212) |
+| `GameMode/` | Left by the Game Mode switch MacGameFix had until 2026-11-28: its helper apps and `scan.json`. Taken away by the agent's next pass or when the window opens (GameMode.swift). |
 
 **Other locations**
 - `~/Library/LaunchAgents/io.github.macgamefix.agent.plist`: the agent's job (Automation.swift:707).
 - `~/Library/Logs/MacGameFix-agent.log`: the agent's output (Automation.swift:713).
 - `/tmp/macgamefix-<uid>/pad.log`: the Wine modules' log. The modules write it; the app reads it. It can be moved with `MACGAMEFIX_PAD_LOG`, and it is emptied on restart (Pad.swift:459-462, 561).
-- `$TMPDIR/winetemp-*/<exe>`: Game Mode's links, which turning Game Mode off removes (GameMode.swift:78-83, 280-291).
+- `$TMPDIR/winetemp-*/<exe>`: the links the Game Mode switch left, those that point into `GameMode/`; taken away with it (GameMode.swift).
 - Inside each game folder and prefix: whatever that game's installer puts there. Spider-Man 2's tools are cached in `~/Library/Caches/MacGameVideoFix` (README:373-379).
 - Reports: wherever the user saves them, ~/Downloads by default. The export goes wherever the user saves it.
 - `games.json`, in the app's Resources or a downloaded catalog: one row per game. Its `logs` (optional, decoded as `Game.logs`, Core.swift:150-152) names the logs the fix writes beside its DLL, from the installer's `# MGVF-LOG:` line; `fixes/check-builds.sh` checks that a source in `fixes/` or `tools/` writes each name, that a DLL of the installer carries it, that no DLL of ours writes another log beside itself undeclared, as a narrow or a wide (UTF-16) string, and that a built app's games.json carries each installer's names.
@@ -657,7 +632,6 @@ The "Control-Command-F" in the Game Mode footer is advice for full screen in gam
   - NotProton runners need no App Management (508).
   - Installing or removing Cyberpunk 2077's fix writes into the game's app and may meet the same refusal. The app does not probe for it; the installer says "macOS did not let MacGameFix change <app>." and points to App Management, in Settings › Log.
 - **Notifications**: the agent asks for alert permission when it starts (Automation.swift:678). The prompt is macOS's standard one.
-- **Game Mode helper apps**: they declare microphone and camera usage texts, which a game running from them could trigger: "This game would like to access your microphone." and "This game would like to access your camera." (GameMode.swift:110-111).
 - **First launch**: a notarised download is expected to open after macOS's usual question for an app from the internet; not measured, since no MacGameFix build has been notarised so far. One that is not notarised (the releases signed ad hoc, before the Developer ID, or a build without one) is blocked by Gatekeeper. The README says "Right click > Open" once on macOS 14 and, from Apple's notes, "Open Anyway" in System Settings › Privacy & Security on macOS 15 and later, which has not been tried with MacGameFix (README:544-554).
 - Not requested in the code: Input Monitoring, Bluetooth, or folder access. The pad tries use IOHID and CoreAudio directly. I can't tell from the code whether macOS asks for anything for those, so check it on a real Mac.
 
@@ -707,9 +681,8 @@ The "Control-Command-F" in the Game Mode footer is advice for full screen in gam
 
 28. Default: click the "Settings" tab.
 29. Agent on: turn on "Run from the menu bar". The battery and Icon options become available.
-30. Game Mode: turn on "Game Mode for CrossOver's games" to show its coverage line.
-31. Folders and log: expand "Folders searched (<n>)" and expand "Log" after an install.
-32. When present: the "Recent" section, "New fixes ready (<n>)", and "<game>: folder gone" with "Stop Keeping It".
+30. Folders and log: expand "Folders searched (<n>)" and expand "Log" after an install.
+31. When present: the "Recent" section, "New fixes ready (<n>)", and "<game>: folder gone" with "Stop Keeping It".
 
 **Menu bar, notifications, first launch**
 
@@ -730,66 +703,3 @@ These matter for the guide. The quoted on-screen labels in the code are what use
 - The README says *Keep it applied*; the column is titled "Keep", and that phrase only appears in its tooltip and in the menu bar.
 - The README describes an Update button "for every CrossOver app and NotProton runner". It only appears when a row that is on is behind.
 - "Check Now" in the window and "Check for Updates" in the menu bar both install a newer catalog right away, whatever the update mode.
-
-## Game Mode runtime coverage
-
-Game Mode prepares links for shortcut targets and valid Windows executables in
-known game installation roots, including nested shipping children. This internal
-coverage does not add rows or profiles to Games, Game Feel, Report, or the fan
-selection dialog. The UI remains shortcut-based. Preparing these links does not
-mean Game Mode is currently active; macOS still decides activation in fullscreen.
-
-## Application lifetime
-
-Only the main window process appears in the Dock. The menu-bar agent reapplies
-accessory activation policy after launch, avoiding a second Dock icon.
-Closing the last main window ends only its window process and leaves the
-menu-bar agent running. The menu-bar Open action can start the window again.
-Explicit Quit (Dock, app menu, or menu-bar Quit MacGameFix) coordinates both
-processes through a distributed quit notification. Active patch operations
-finish before the window process exits.
-
-## Game Mode status and policy
-
-The Game Mode section shows **Current status** (On/Off) separately from
-**Enablement policy** (Automatic/Forced On/Forced Off). It queries the selected
-Xcode's `gamepolicyctl`, falling back to an installed copy, every five seconds
-while the view's task is active. Queries run off the UI thread with a timeout.
-Unknown output or failure is shown as Unknown/Unavailable, never assumed Off.
-
-The footer explains that opening MacGameFix can disengage Game Mode by taking
-focus from the fullscreen game. These are system-wide readings, independent
-of the CrossOver recognition toggle. No policy-setting control is implemented.
-
-Parser note: gamepolicyctl says its enablement policy is "disabled" for BOTH
-forced overrides. Its separate "forced always on/off" line identifies the
-actual override; "disabled" alone must not be parsed as Forced Off.
-
-## Game Mode opt-outs
-
-The global row is **Enable Game Mode integration**, with **Exclude Games…** beside
-the switch (disabled while integration is off or the app is busy). All recognized
-CrossOver games are included by default. Current status/policy remain read-only.
-
-**Exclude Games from Game Mode** is a native SwiftUI sheet with search, checkbox
-rows, installation/executable paths, **Include All**, **Cancel**, and **Save**.
-Checked means excluded. Existing saved exclusions remain visible after a shortcut
-is removed, and the dialog does not recursively discover new UI games.
-
-Preferences are stored in `game-mode-exclusions.json`, outside the generated
-GameMode directory, so toggling integration off preserves them. Save detects
-external edits, uses an atomic write, and reconciles owned loader links when
-integration is enabled. Changes take effect on the next game launch.
-
-An exclusion covers the installation's discovered runtime executables, including
-shipping children. The current Wine alias lookup is per executable basename per
-loader. The dialog explicitly warns that a shared basename is excluded across
-bottles; no independent per-bottle routing or native-app prohibition is claimed.
-No force controls or global Game Mode policy changes are added.
-
-
-### AWDL suppression (Improvements)
-
-- **Suppress AWDL**: two-state switch, default OFF. ON follows actual macOS Game Mode when Game Mode integration is ON; otherwise suppresses system-wide.
-- **Helper status**: current authenticated helper response/error and contextual activity. **Repair Helper…** installs or repairs with administrator authorization.
-- Footer explains current switch context, peer-to-peer service impact and expiring background suppression. No AWDL menu item, application list or Troubleshooting tab.
