@@ -87,6 +87,7 @@ struct ContentView: View {
         .frame(minWidth: 900, minHeight: 540)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { windowSize = $0 }
         .environment(\.windowSize, windowSize)
+        .environment(\.liquidGlass, model.settings.liquidGlass)
         .disabled(!model.settingsReady)
         .task {
             while !Task.isCancelled {

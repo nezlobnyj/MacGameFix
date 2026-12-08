@@ -9,7 +9,7 @@ export MACGAMEFIX_TEMP_DIR="$TEST_DIR/temporary directory"
 mkdir -p "$MACGAMEFIX_HOME" "$MACGAMEFIX_TEMP_DIR"
 . "$HERE/swift-sources.sh"
 swiftc -D DEBUG -D MACGAMEFIX_TEST "${MGF_SWIFT_SOURCES[@]}" "$HERE/tests/"*.swift \
-  -parse-as-library -o "$TEST_DIR/tests" -target arm64-apple-macos14.0 \
+  -parse-as-library -o "$TEST_DIR/tests" -target arm64-apple-macos27.0 \
   -module-cache-path "${TMPDIR:-/tmp}/mgf-swift-cache" \
   -framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications \
   -framework GameController -framework AVFoundation -framework CoreAudio -framework AudioToolbox

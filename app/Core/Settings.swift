@@ -117,6 +117,9 @@ struct AutoSettings: Codable {
     var fsr4Sharpness = 0.4
     var fsr4RCAS = true
 
+    /// Use macOS 27 Liquid Glass UI surfaces and controls.
+    var liquidGlass = true
+
     init() {}
 
     // Fields a later version added are absent from an older file: read what is there.
@@ -153,6 +156,7 @@ struct AutoSettings: Codable {
         fsr4Profile = try c.decodeOrDefault(.fsr4Profile, fsr4Profile)
         fsr4Sharpness = try c.decodeOrDefault(.fsr4Sharpness, fsr4Sharpness)
         fsr4RCAS = try c.decodeOrDefault(.fsr4RCAS, fsr4RCAS)
+        liquidGlass = try c.decodeOrDefault(.liquidGlass, liquidGlass)
     }
 
     private static func resolvePath(_ path: String) -> String {

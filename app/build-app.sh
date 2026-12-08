@@ -245,7 +245,7 @@ swiftc ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} "${MGF_SWIFT_SOURCES[@]}" -O -parse
   -o "$MACOS/MacGameFix" \
   -framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications -framework GameController \
   -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
-  -target arm64-apple-macos14.0 \
+  -target arm64-apple-macos27.0 \
   -module-cache-path "$CACHE"
 
 # The fan helper (Fans.swift, fans/mgf-fans.c): Apple silicon's SMC keys, so arm64 only. It is
@@ -320,7 +320,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>MacGameFixGamesReportSchemaVersion</key><integer>1</integer>
   <key>CFBundleExecutable</key><string>MacGameFix</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>NSHighResolutionCapable</key><true/>

@@ -13,6 +13,13 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Appearance") {
+                Toggle("Liquid Glass", isOn: Binding(
+                    get: { model.settings.liquidGlass },
+                    set: { on in model.mutateSettings { $0.liquidGlass = on } }))
+                    .help("Uses macOS 27 Liquid Glass surfaces, pills, and controls across the window. Turn off for classic macOS controls.")
+            }
+
             Section("Background") {
                 Toggle("Run from the menu bar", isOn: Binding(get: { model.agentOn }, set: { model.setAgent($0) }))
                     .help("MacGameFix starts when you log in and stays in the menu bar. Every two minutes it puts "

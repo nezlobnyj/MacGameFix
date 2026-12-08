@@ -34,14 +34,109 @@ private struct WindowSizeEnvironment: EnvironmentKey {
     static let defaultValue = CGSize.zero
 }
 
+private struct LiquidGlassEnvironment: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     var windowSize: CGSize {
         get { self[WindowSizeEnvironment.self] }
         set { self[WindowSizeEnvironment.self] = newValue }
     }
+
+    var liquidGlass: Bool {
+        get { self[LiquidGlassEnvironment.self] }
+        set { self[LiquidGlassEnvironment.self] = newValue }
+    }
+}
+
+/// Applies macOS 27 Liquid Glass surface or classic translucent fill based on Settings.
+struct MGFGlassSurfaceModifier: ViewModifier {
+    @Environment(\.liquidGlass) private var liquidGlass
+    let cornerRadius: CGFloat
+    let tint: Color?
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        if liquidGlass {
+            let base: Glass = tint.map { .regular.tint($0.opacity(0.22)) } ?? .regular
+            content.glassEffect(interactive ? base.interactive() : base, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            content.background((tint ?? .secondary).opacity(tint != nil ? 0.12 : 0.08),
+                               in: RoundedRectangle(cornerRadius: cornerRadius))
+        }
+    }
+}
+
+/// Applies macOS 27 Liquid Glass capsule or classic pill fill based on Settings.
+struct MGFGlassCapsuleModifier: ViewModifier {
+    @Environment(\.liquidGlass) private var liquidGlass
+    let tint: Color?
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        if liquidGlass {
+            let base: Glass = tint.map { .regular.tint($0.opacity(0.22)) } ?? .regular
+            content.glassEffect(interactive ? base.interactive() : base, in: .capsule)
+        } else {
+            content.background((tint ?? .secondary).opacity(0.12), in: Capsule())
+        }
+    }
+}
+
+/// Applies macOS 27 `.glass` / `.glassProminent` or classic `.bordered` / `.borderedProminent`.
+struct MGFGlassButtonModifier: ViewModifier {
+    @Environment(\.liquidGlass) private var liquidGlass
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if liquidGlass {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                content.buttonStyle(.borderedProminent)
+            } else {
+                content.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+/// Groups sibling Liquid Glass controls in a macOS 27 `GlassEffectContainer` when enabled.
+struct MGFGlassGroup<Content: View>: View {
+    @Environment(\.liquidGlass) private var liquidGlass
+    var spacing: CGFloat = 8
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if liquidGlass {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
 }
 
 extension View {
+    func mgfGlassSurface(cornerRadius: CGFloat = 12, tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(MGFGlassSurfaceModifier(cornerRadius: cornerRadius, tint: tint, interactive: interactive))
+    }
+
+    func mgfGlassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(MGFGlassCapsuleModifier(tint: tint, interactive: interactive))
+    }
+
+    func mgfGlassButton(prominent: Bool = false) -> some View {
+        modifier(MGFGlassButtonModifier(prominent: prominent))
+    }
+
     /// A Game Feel sheet: as large as its options want, and never larger than the
     /// window, whose edges cut off a sheet that does not fit. The form scrolls.
     func padSheetSize(in window: CGSize) -> some View {
@@ -273,9 +368,9 @@ struct FeaturePill: View {
         Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.12), in: Capsule())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .mgfGlassCapsule(tint: color)
     }
 }
 
@@ -379,8 +474,10 @@ struct GameSelectionSheet<Row: Identifiable, FooterLeading: View>: View {
                 footerLeading()
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
-                Button("Cancel") { onCancel() }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button("Save") { onSave() }.keyboardShortcut(.defaultAction).disabled(disabled)
+                MGFGlassGroup(spacing: 8) {
+                    Button("Cancel") { onCancel() }.keyboardShortcut(.cancelAction).disabled(saving).mgfGlassButton()
+                    Button("Save") { onSave() }.keyboardShortcut(.defaultAction).disabled(disabled).mgfGlassButton(prominent: true)
+                }
             }
         }
         .padding(20)
