@@ -57,16 +57,29 @@ struct GamesView: View {
                         ProgressView().controlSize(.small).accessibilityLabel("Working")
                     }
                 }
-                Button("Steam Artwork…") { showSteamArtwork = true }
-                Button("Supported Patches…") { supported = true }
-                Button("Add Folder…") { model.addFolder() }.disabled(model.busy)
-                Button("Scan") {
-                    model.scan()
-                    model.refreshPerGameStates()
-                }.disabled(model.busy)
+                MGFGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Steam Artwork…") { showSteamArtwork = true }
+                            .mgfGlassButton()
+                        Button("Supported Patches…") { supported = true }
+                            .mgfGlassButton()
+                        Button("Add Folder…") { model.addFolder() }
+                            .mgfGlassButton()
+                            .disabled(model.busy)
+                        Button("Scan") {
+                            model.scan()
+                            model.refreshPerGameStates()
+                        }
+                        .mgfGlassButton(prominent: true)
+                        .disabled(model.busy)
+                    }
+                }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .mgfGlassSurface()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background {
                 // Hidden Cmd+F shortcut to focus search field
                 Button("") { searchFocused = true }
@@ -82,7 +95,11 @@ struct GamesView: View {
                     Text("CrossOver’s configured Programs folder is unavailable. Check System Integration in CrossOver preferences.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mgfGlassSurface(tint: .orange)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 Divider()
             }
@@ -329,38 +346,16 @@ private struct GameInspectorView: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                launchControl
-                Menu {
-                    Button("Reveal Folder in Finder") {
-                        NSWorkspace.shared.selectFile(entry.profile.executable?.path ?? entry.folder.path,
-                                                      inFileViewerRootedAtPath: entry.folder.path)
+                MGFGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        launchControl
+                        moreActions
                     }
-                    Divider()
-                    Button("Report an Issue…") { onReport() }
-                    if let hit {
-                        Button("It Works…") {
-                            model.fixReport(.works, hit: hit)
-                        }.disabled(model.busy || model.fixReportHit(.works, for: hit) == nil)
-                        Button("Works Without the Fix…") {
-                            model.fixReport(.without, hit: hit)
-                        }.disabled(model.busy || model.fixReportHit(.without, for: hit) == nil)
-                        if hit.game.exe.lowercased() == "forzahorizon6.exe" {
-                            Divider()
-                            Button("Enable FH6 HUD & Counters") { model.setFH6Diagnostics(true, hit: hit) }
-                                .disabled(model.busy)
-                            Button("Disable FH6 HUD & Counters") { model.setFH6Diagnostics(false, hit: hit) }
-                                .disabled(model.busy)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .accessibilityLabel("More actions for \(entry.profile.name)")
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("More actions and diagnostics")
             }
-            .padding(16)
+            .padding(12)
+            .mgfGlassSurface()
+            .padding(8)
 
             Divider()
 
@@ -395,9 +390,11 @@ private struct GameInspectorView: View {
                         }
                         if hit.game.instructions != nil {
                             Button("View Special Instructions…") { onShowInstructions(hit.game) }
+                                .mgfGlassButton()
                         }
                         ForEach(model.missingImprovements(hit.game)) { part in
                             Button("Install \(part.title) module…") { model.setAllEngine(part, true) }
+                                .mgfGlassButton()
                                 .disabled(model.busy)
                         }
                     } header: {
@@ -506,6 +503,7 @@ private struct GameInspectorView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(2).multilineTextAlignment(.trailing)
                             Button("Configure…") { onConfigurePad(entry.profile) }
+                                .mgfGlassButton()
                         }
                     }
                     if !model.padAvailable {
@@ -538,6 +536,39 @@ private struct GameInspectorView: View {
         return parts.joined(separator: " · ")
     }
 
+    private var moreActions: some View {
+        Menu {
+            Button("Reveal Folder in Finder") {
+                NSWorkspace.shared.selectFile(entry.profile.executable?.path ?? entry.folder.path,
+                                              inFileViewerRootedAtPath: entry.folder.path)
+            }
+            Divider()
+            Button("Report an Issue…") { onReport() }
+            if let hit {
+                Button("It Works…") {
+                    model.fixReport(.works, hit: hit)
+                }.disabled(model.busy || model.fixReportHit(.works, for: hit) == nil)
+                Button("Works Without the Fix…") {
+                    model.fixReport(.without, hit: hit)
+                }.disabled(model.busy || model.fixReportHit(.without, for: hit) == nil)
+                if hit.game.exe.lowercased() == "forzahorizon6.exe" {
+                    Divider()
+                    Button("Enable FH6 HUD & Counters") { model.setFH6Diagnostics(true, hit: hit) }
+                        .disabled(model.busy)
+                    Button("Disable FH6 HUD & Counters") { model.setFH6Diagnostics(false, hit: hit) }
+                        .disabled(model.busy)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .accessibilityLabel("More actions for \(entry.profile.name)")
+        }
+        .menuIndicator(.hidden)
+        .mgfGlassButton()
+        .fixedSize()
+        .help("More actions and diagnostics")
+    }
+
     @ViewBuilder
     private var launchControl: some View {
         let nonSteamShortcut = model.matchingSteamShortcut(for: entry)
@@ -556,13 +587,13 @@ private struct GameInspectorView: View {
             } primaryAction: {
                 model.launchViaNotProton(shortcut)
             }
-            .buttonStyle(.borderedProminent)
+            .mgfGlassButton(prominent: true)
             .disabled(model.busy)
         } else if entry.profile.launchScript != nil || entry.steamBottles.isEmpty {
             Button { model.launch(entry) } label: {
                 Label("Play", systemImage: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .mgfGlassButton(prominent: true)
             .disabled(model.busy)
         } else {
             Menu {
@@ -575,7 +606,7 @@ private struct GameInspectorView: View {
             } label: {
                 Label("Play", systemImage: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .mgfGlassButton(prominent: true)
             .disabled(model.busy)
         }
     }
@@ -595,20 +626,26 @@ struct PatchActionsCell: View {
         }
     }
     var body: some View {
-        HStack(spacing: 4) {
-            Button(title) { model.patchAction(hit, install: true, reinstall: true) }
-                .disabled(model.busy || hit.blocker != nil)
-            Menu {
-                Button("Install once") { model.patchAction(hit, install: true, reinstall: true) }.disabled(hit.blocker != nil)
-                Button("Install & Keep Applied") { model.patchAction(hit, install: true, reinstall: true, keep: true) }.disabled(hit.blocker != nil || !hit.keepable)
-                Button("Remove and stop keeping applied") { model.patchAction(hit, install: false) }
-                    .disabled(!hit.selectable || hit.state == .absent)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .accessibilityLabel("More patch actions")
-                    .help("More patch actions")
+        MGFGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                Button(title) { model.patchAction(hit, install: true, reinstall: true) }
+                    .mgfGlassButton()
+                    .disabled(model.busy || hit.blocker != nil)
+                Menu {
+                    Button("Install once") { model.patchAction(hit, install: true, reinstall: true) }.disabled(hit.blocker != nil)
+                    Button("Install & Keep Applied") { model.patchAction(hit, install: true, reinstall: true, keep: true) }.disabled(hit.blocker != nil || !hit.keepable)
+                    Button("Remove and stop keeping applied") { model.patchAction(hit, install: false) }
+                        .disabled(!hit.selectable || hit.state == .absent)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .accessibilityLabel("More patch actions")
+                        .help("More patch actions")
+                }
+                .menuIndicator(.hidden)
+                .mgfGlassButton()
+                .fixedSize()
+                .disabled(model.busy)
             }
-            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().disabled(model.busy)
         }
     }
 }
@@ -620,8 +657,12 @@ struct SupportedPatchesSheet: View {
     @State private var instructionsFor: Game?
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Supported Patches").font(.title2.bold())
-            TextField("Search patches", text: $search).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Supported Patches").font(.title2.bold())
+                TextField("Search patches", text: $search).textFieldStyle(.roundedBorder)
+            }
+            .padding(12)
+            .mgfGlassSurface()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(games.filter { search.isEmpty || ($0.name + " " + $0.why).localizedCaseInsensitiveContains(search) }) { game in
@@ -631,13 +672,21 @@ struct SupportedPatchesSheet: View {
                             Text(game.why)
                             Text("Requires: " + (game.requirementNote ?? "No additional requirements listed.")).font(.caption)
                             if !game.aboutTesting.isEmpty { Text(game.aboutTesting.trimmingCharacters(in: .whitespacesAndNewlines)).font(.caption).foregroundStyle(.secondary) }
-                            if game.instructions != nil { Button("Special instructions…") { instructionsFor = game } }
+                            if game.instructions != nil {
+                                Button("Special instructions…") { instructionsFor = game }
+                                    .mgfGlassButton()
+                            }
                         }
                         Divider()
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .mgfGlassButton(prominent: true)
+                    .keyboardShortcut(.cancelAction)
+            }
         }.padding(20).frame(width: 720, height: 560)
         .sheet(item: $instructionsFor) { InstructionsSheet(game: $0) }
     }

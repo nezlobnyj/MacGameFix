@@ -26,6 +26,9 @@ struct ControllersView: View {
             if !model.padAvailable {
                 Text("Install the DualSense controllers module in Runners & Patches to apply these settings to CrossOver games.")
                     .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .mgfGlassSurface(tint: .orange)
             }
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -35,10 +38,12 @@ struct ControllersView: View {
                 }
                 Spacer()
                 Button("Default Settings…") { global = true }
-                    .buttonStyle(.borderedProminent)
+                    .mgfGlassButton(prominent: true)
                     .help("Default DualSense settings, haptics strength, and trigger effects with 30-second live test.")
             }
-            .padding(.top, 14)
+            .padding(12)
+            .mgfGlassSurface()
+            .padding(.top, 8)
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
@@ -46,17 +51,25 @@ struct ControllersView: View {
                     Text("Per-game overrides").font(.headline)
                     TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
                     Spacer()
-                    Button("Rescan") { model.scanPad() }
-                    Button("Export…") { model.exportPad() }
-                        .help("Export controller profiles without paths or account details.")
-                    Button("Configure…") {
-                        if let id = selection, let game = model.padGames.first(where: { $0.id == id }) {
-                            editing = game
+                    MGFGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("Rescan") { model.scanPad() }
+                                .mgfGlassButton()
+                            Button("Export…") { model.exportPad() }
+                                .mgfGlassButton()
+                                .help("Export controller profiles without paths or account details.")
+                            Button("Configure…") {
+                                if let id = selection, let game = model.padGames.first(where: { $0.id == id }) {
+                                    editing = game
+                                }
+                            }
+                            .mgfGlassButton(prominent: true)
+                            .disabled(selection == nil)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selection == nil)
                 }
+                .padding(10)
+                .mgfGlassSurface()
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
                         GameNameCell(game: game, customized: !ownOptions(game).isEmpty)
@@ -315,6 +328,7 @@ struct PadTriggersSection<Footer: View>: View {
                 .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("What Each Effect Does…") { guide = true }
+                    .mgfGlassButton()
                     .popover(isPresented: $guide, arrowEdge: .trailing) { PadTriggerGuide() }
             }
         } header: {
@@ -394,6 +408,7 @@ struct PadTryRow: View {
             Button(tester.running == kind ? "Stop" : "Try for \(PadTester.seconds) Seconds") {
                 if tester.running == kind { tester.stop() } else { tester.start(kind, with: options) }
             }
+            .mgfGlassButton()
             .help("Close any game first: the try writes to the pad as the Wine modules do.")
         }
         .padding(.top, 2)
@@ -434,6 +449,9 @@ struct PadGlobalSheet: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .mgfGlassSurface()
                 }
                 PadHapticsSection(gain: gain, own: { _ in false }) {
                     PadTryRow(tester: model.padTester, kind: .haptics, options: model.pad.defaults)
@@ -449,7 +467,9 @@ struct PadGlobalSheet: View {
             .formStyle(.grouped)
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }
+                    .mgfGlassButton(prominent: true)
+                    .keyboardShortcut(.defaultAction)
             }
             .padding(16)
         }
@@ -511,7 +531,9 @@ struct PadGameSheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .mgfGlassSurface()
                 }
                 PadHapticsSection(gain: gain, own: isOwn) {
                     PadTryRow(tester: model.padTester, kind: .haptics, options: effective)
@@ -547,14 +569,19 @@ struct PadGameSheet: View {
                 }
             }
             .formStyle(.grouped)
-            HStack {
-                if !own.isEmpty {
-                    Button(preset == nil ? "Use Every Game's" : "Use the Suggested") {
-                        model.setPadGame(game) { $0 = PadOptions() }
+            MGFGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    if !own.isEmpty {
+                        Button(preset == nil ? "Use Every Game's" : "Use the Suggested") {
+                            model.setPadGame(game) { $0 = PadOptions() }
+                        }
+                        .mgfGlassButton()
                     }
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .mgfGlassButton(prominent: true)
+                        .keyboardShortcut(.defaultAction)
                 }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(16)
         }

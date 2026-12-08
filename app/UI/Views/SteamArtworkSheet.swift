@@ -30,8 +30,12 @@ struct SteamArtworkSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }
+                    .mgfGlassButton(prominent: true)
+                    .keyboardShortcut(.cancelAction)
             }
+            .padding(12)
+            .mgfGlassSurface()
 
             if shortcuts.isEmpty {
                 VStack(spacing: 8) {
@@ -59,6 +63,7 @@ struct SteamArtworkSheet: View {
                                     .textFieldStyle(.roundedBorder)
                                     .onSubmit { runSearch() }
                                 Button(searching ? "Searching…" : "Search") { runSearch() }
+                                    .mgfGlassButton()
                                     .disabled(searching || searchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                             if matches.isEmpty {
@@ -76,7 +81,7 @@ struct SteamArtworkSheet: View {
                                         Button(applying ? "Applying…" : "Apply Artwork") {
                                             applyArtwork(shortcut: sc, match: match)
                                         }
-                                        .buttonStyle(.borderedProminent)
+                                        .mgfGlassButton(prominent: true)
                                         .controlSize(.small)
                                         .disabled(applying)
                                     }

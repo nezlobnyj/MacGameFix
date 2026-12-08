@@ -27,9 +27,14 @@ struct FSR4BottlesSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Configure Bottles for FSR 4").font(.headline)
-            Text("Enable FSR 4 per CrossOver bottle and optionally enable ANR frame generation on bottles where extra latency is acceptable (e.g. strategy/RPG).")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Configure Bottles for FSR 4").font(.headline)
+                Text("Enable FSR 4 per CrossOver bottle and optionally enable ANR frame generation on bottles where extra latency is acceptable (e.g. strategy/RPG).")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .mgfGlassSurface()
             TextField("Search bottles", text: $search).textFieldStyle(.roundedBorder)
             List {
                 ForEach(filteredIndices, id: \.self) { index in
@@ -74,13 +79,25 @@ struct FSR4BottlesSheet: View {
             HStack {
                 Button("Disable All") {
                     for i in rows.indices { rows[i].enabled = false }
-                }.disabled(!loaded || saving || enabledCount == 0)
+                }
+                .mgfGlassButton()
+                .disabled(!loaded || saving || enabledCount == 0)
                 Text(anrCount > 0 ? "\(enabledCount) enabled (\(anrCount) with ANR)" : "\(enabledCount) enabled")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!loaded || saving)
+                MGFGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Cancel") { dismiss() }
+                            .mgfGlassButton()
+                            .keyboardShortcut(.cancelAction)
+                            .disabled(saving)
+                        Button("Save") { save() }
+                            .mgfGlassButton(prominent: true)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(!loaded || saving)
+                    }
+                }
             }
         }
         .padding(20)

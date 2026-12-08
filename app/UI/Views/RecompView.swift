@@ -20,14 +20,21 @@ struct NativePortSection: View {
                     Text(port.sources?.path ?? "Not found")
                         .foregroundStyle(port.sources == nil ? .secondary : .primary)
                         .lineLimit(1).truncationMode(.middle)
-                    // Sources the user keeps elsewhere are theirs to update: the button is for the downloaded
-                    // ones, and only while it could bring something.
-                    if port.sources == nil || (port.usesDownloads && port.updateBrings) {
-                        Button(port.sources == nil ? "Get Sources" : "Update") { port.getSources() }
-                            .controlSize(.small).disabled(port.building)
-                            .help("Downloads the port's sources from GitHub, or brings the downloaded ones up to date, in MacGameFix's own folder in Application Support.")
+                    MGFGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            // Sources the user keeps elsewhere are theirs to update: the button is for the downloaded
+                            // ones, and only while it could bring something.
+                            if port.sources == nil || (port.usesDownloads && port.updateBrings) {
+                                Button(port.sources == nil ? "Get Sources" : "Update") { port.getSources() }
+                                    .mgfGlassButton()
+                                    .controlSize(.small).disabled(port.building)
+                                    .help("Downloads the port's sources from GitHub, or brings the downloaded ones up to date, in MacGameFix's own folder in Application Support.")
+                            }
+                            Button("Choose…") { port.chooseSources() }
+                                .mgfGlassButton()
+                                .controlSize(.small).disabled(port.building)
+                        }
                     }
-                    Button("Choose…") { port.chooseSources() }.controlSize(.small).disabled(port.building)
                 }
             }
             if port.building {
@@ -54,19 +61,26 @@ struct NativePortSection: View {
                         .help("The build puts a small launcher where the game's program was and keeps the original beside it. Verify Integrity in Steam puts the original back: build again after it.")
                 }
                 Spacer()
-                Button(port.built ? "Build Again" : "Build") { port.build() }
-                    .help("Translates the game's own program and compiles it on this Mac. The first time takes several minutes; after an update of the sources, only what changed.")
-                    .disabled(port.building || port.game == nil || port.sources == nil)
-                if port.built && port.config.playScript == nil && !port.inSteam {
-                    Button("Add to Steam") { port.addToSteam() }
-                        .disabled(port.building)
-                        .help("Adds the built app to Steam's library as a non-Steam game, so Steam starts it, counts the "
-                              + "time and shows its overlay. Quit Steam first.")
+                MGFGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(port.built ? "Build Again" : "Build") { port.build() }
+                            .mgfGlassButton(prominent: !port.built)
+                            .help("Translates the game's own program and compiles it on this Mac. The first time takes several minutes; after an update of the sources, only what changed.")
+                            .disabled(port.building || port.game == nil || port.sources == nil)
+                        if port.built && port.config.playScript == nil && !port.inSteam {
+                            Button("Add to Steam") { port.addToSteam() }
+                                .mgfGlassButton()
+                                .disabled(port.building)
+                                .help("Adds the built app to Steam's library as a non-Steam game, so Steam starts it, counts the "
+                                      + "time and shows its overlay. Quit Steam first.")
+                        }
+                        Button("Play") { port.play() }
+                            .mgfGlassButton(prominent: port.built)
+                            .keyboardShortcut(port.built ? .defaultAction : nil)
+                            .disabled(port.building || !port.built)
+                            .help(port.inSteam ? "Starts the port through Steam, where it is a non-Steam game." : "Starts the port.")
+                    }
                 }
-                Button("Play") { port.play() }
-                    .keyboardShortcut(port.built ? .defaultAction : nil)
-                    .disabled(port.building || !port.built)
-                    .help(port.inSteam ? "Starts the port through Steam, where it is a non-Steam game." : "Starts the port.")
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
@@ -100,8 +114,11 @@ struct NativeBuildsView: View {
                         for port in [NativePort.batman, NativePort.bioshock] where !port.building { port.look(extra: model.extraFolders) }
                         installers.refresh(extra: model.extraFolders)
                     }
+                    .mgfGlassButton()
                     .help("Looks again for each game, its sources and what was built or installed.")
                 }
+                .padding(10)
+                .mgfGlassSurface()
             }
             NativePortSection(port: NativePort.batman, extra: model.extraFolders)
             NativePortSection(port: NativePort.bioshock, extra: model.extraFolders)
@@ -146,19 +163,26 @@ struct NativeInstallerSection: View {
             HStack {
                 if let url = URL(string: port.page) { Link("By \(port.by)", destination: url).font(.caption) }
                 Spacer()
-                Button(action) { model.install(port, extra: extra) }
-                    .disabled(model.busy != nil || state == .installing)
-                    .help("Downloads the installer of this port's latest release, checks it is the file that release lists, "
-                          + "and opens it. The installer is \(port.by)'s.")
-                if state != .notInstalled && state != .installing {
-                    if !model.inSteam.contains(port.id) {
-                        Button("Add to Steam") { model.addToSteam(port, extra: extra) }
-                            .help("Adds the port to Steam's library as a non-Steam game, so Steam starts it, counts the time "
-                                  + "and shows its overlay. Quit Steam first.")
+                MGFGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(action) { model.install(port, extra: extra) }
+                            .mgfGlassButton(prominent: state == .notInstalled)
+                            .disabled(model.busy != nil || state == .installing)
+                            .help("Downloads the installer of this port's latest release, checks it is the file that release lists, "
+                                  + "and opens it. The installer is \(port.by)'s.")
+                        if state != .notInstalled && state != .installing {
+                            if !model.inSteam.contains(port.id) {
+                                Button("Add to Steam") { model.addToSteam(port, extra: extra) }
+                                    .mgfGlassButton()
+                                    .help("Adds the port to Steam's library as a non-Steam game, so Steam starts it, counts the time "
+                                          + "and shows its overlay. Quit Steam first.")
+                            }
+                            Button("Play") { NativeInstallers.play(port) }
+                                .mgfGlassButton(prominent: true)
+                                .help(model.inSteam.contains(port.id) ? "Starts the port through Steam, where it is a non-Steam game."
+                                      : "Opens the port's app.")
+                        }
                     }
-                    Button("Play") { NativeInstallers.play(port) }
-                        .help(model.inSteam.contains(port.id) ? "Starts the port through Steam, where it is a non-Steam game."
-                              : "Opens the port's app.")
                 }
             }
             if let line = model.lines[port.id] {
@@ -191,6 +215,9 @@ struct NativeInstallersView: View {
                              + "your Windows copy of the game and builds the port on this Mac.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .mgfGlassSurface()
                 }
                 ForEach(model.ports) { port in
                     NativeInstallerSection(port: port, model: model, extra: extra)
