@@ -107,7 +107,7 @@ struct MGFGlassButtonModifier: ViewModifier {
     }
 }
 
-/// Groups sibling Liquid Glass controls in a macOS 27 `GlassEffectContainer` when enabled.
+/// Groups sibling Liquid Glass controls horizontally in a macOS 27 `GlassEffectContainer` when enabled.
 struct MGFGlassGroup<Content: View>: View {
     @Environment(\.liquidGlass) private var liquidGlass
     var spacing: CGFloat = 8
@@ -116,10 +116,14 @@ struct MGFGlassGroup<Content: View>: View {
     var body: some View {
         if liquidGlass {
             GlassEffectContainer(spacing: spacing) {
-                content()
+                HStack(spacing: spacing) {
+                    content()
+                }
             }
         } else {
-            content()
+            HStack(spacing: spacing) {
+                content()
+            }
         }
     }
 }
