@@ -111,7 +111,8 @@ struct GamesView: View {
                         .tag(entry.id)
                 }
                 .listStyle(.inset)
-                .frame(minWidth: 260, idealWidth: 320)
+                // Fits icon (28) + spacing (10) + list insets (~32) + max 4 pills ("Update available" + "FSR 4·ANR" + "Fans" + "Pad" ≈ 240)
+                .frame(minWidth: 320, idealWidth: 350)
                 .overlay {
                     if rows.isEmpty {
                         VStack(spacing: 6) {
@@ -220,10 +221,14 @@ private struct GameLibraryRow: View {
         !(model.pad.games[entry.profile.appid]?.options ?? PadOptions()).isEmpty
     }
 
+    private var hasPills: Bool {
+        hit != nil || activeFSR4Bottle != nil || isFanActive || hasPadCustom
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             GameListIcon(game: entry.profile)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(entry.profile.name)
                         .fontWeight(.medium)
@@ -232,23 +237,28 @@ private struct GameLibraryRow: View {
                         FeaturePill(text: hit.game.supportStatus == "WIP" ? "WIP" : "Testing", color: .orange)
                     }
                 }
-                HStack(spacing: 6) {
-                    Text(entry.profile.bottle?.lastPathComponent ?? (entry.profile.isSteam ? "Steam" : "Local"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let hit {
-                        FeaturePill(text: hit.state.label, color: hit.state.color)
+                Text(entry.profile.bottle?.lastPathComponent ?? (entry.profile.isSteam ? "Steam" : "Local"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if hasPills {
+                    MGFGlassGroup(spacing: 5) {
+                        HStack(spacing: 5) {
+                            if let hit {
+                                FeaturePill(text: hit.state.label, color: hit.state.color)
+                            }
+                            if let fsr4 = activeFSR4Bottle {
+                                FeaturePill(text: fsr4.fgMode == .metalfx ? "FSR 4" : "FSR 4·ANR", color: .purple)
+                            }
+                            if isFanActive {
+                                FeaturePill(text: "Fans", color: .orange)
+                            }
+                            if hasPadCustom {
+                                FeaturePill(text: "Pad", color: .blue)
+                            }
+                        }
                     }
-                    if let fsr4 = activeFSR4Bottle {
-                        FeaturePill(text: fsr4.fgMode == .metalfx ? "FSR 4" : "FSR 4·ANR", color: .purple)
-                    }
-                    if isFanActive {
-                        FeaturePill(text: "Fans", color: .orange)
-                    }
-                    if hasPadCustom {
-                        FeaturePill(text: "Pad", color: .blue)
-                    }
+                    .padding(.top, 1)
                 }
             }
             Spacer(minLength: 4)

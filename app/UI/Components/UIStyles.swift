@@ -367,6 +367,8 @@ struct FeaturePill: View {
     var body: some View {
         Text(text)
             .font(.caption2.weight(.medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(color)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
