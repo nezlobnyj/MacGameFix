@@ -438,6 +438,9 @@ final class MenuBarAgent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
         let window = NSWindow(contentViewController: host)
         window.title = "MacGameFix"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
         window.setContentSize(NSSize(width: 1080, height: 760))
         window.contentMinSize = NSSize(width: 900, height: 540)
         window.isReleasedWhenClosed = false

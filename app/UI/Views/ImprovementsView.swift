@@ -53,10 +53,12 @@ struct GraphicsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle)
                             .help(fsrRoot?.path ?? "Select your local fsr4-native-macos folder.")
-                        if fsrRoot != nil && !fsrReady {
-                            Button("Build Hook…") { model.buildFSR4Hook() }.disabled(model.busy)
+                        MGFGlassGroup(spacing: 8) {
+                            if fsrRoot != nil && !fsrReady {
+                                Button("Build Hook…") { model.buildFSR4Hook() }.mgfGlassButton().disabled(model.busy)
+                            }
+                            Button("Choose…") { model.chooseFSR4Root() }.mgfGlassButton().disabled(model.busy)
                         }
-                        Button("Choose…") { model.chooseFSR4Root() }.disabled(model.busy)
                     }
                 }
                 if let info = model.fsr4BuildInfo {
@@ -74,6 +76,7 @@ struct GraphicsView: View {
                                 model.rebuildFSR4FromSource()
                             }
                             .controlSize(.small)
+                            .mgfGlassButton()
                             .disabled(model.busy || model.fsr4Rebuilding)
                         }
                     }
@@ -304,7 +307,7 @@ struct SystemPowerView: View {
                 LabeledContent("Enable game fan control") {
                     HStack(spacing: 12) {
                         Button("Select Games…") { choosingFanGames = true }
-                            .buttonStyle(.bordered)
+                            .mgfGlassButton()
                             .disabled(model.busy || model.fansState == .absent)
                         Toggle("Enable game fan control", isOn: Binding(
                             get: { model.fansState != .absent }, set: { model.setFans($0) }))
@@ -429,14 +432,18 @@ struct RunnersView: View {
                     set: { on in model.mutateSettings { $0.modulesNewBuilds = on }; model.objectWillChange.send() }))
                     .help("When NotProton adds a runner for a new CrossOver build, carry enabled modules over automatically.")
                 HStack {
-                    let behind = model.engineRows.filter { model.engineBehind($0) }
-                    if !behind.isEmpty {
-                        Button("Update All (\(behind.count))") { model.engineBatch(behind, install: true) }
-                            .buttonStyle(.borderedProminent)
+                    MGFGlassGroup(spacing: 8) {
+                        let behind = model.engineRows.filter { model.engineBehind($0) }
+                        if !behind.isEmpty {
+                            Button("Update All (\(behind.count))") { model.engineBatch(behind, install: true) }
+                                .mgfGlassButton(prominent: true)
+                        }
+                        Button("Supported Patches…") { supported = true }
+                            .mgfGlassButton()
                     }
-                    Button("Supported Patches…") { supported = true }
                     Spacer()
                     Button("Rescan Runners") { model.scanEngine() }
+                        .mgfGlassButton()
                 }
                 .disabled(model.busy)
             } header: {
@@ -631,17 +638,20 @@ struct CrossOverPluginsSection: View {
                 .disabled(model.busy)
 
                 HStack {
-                    Button(selectedBottle == nil ? "Apply to All Bottles" : "Apply to \(selectedBottle!.lastPathComponent)") {
-                        model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
+                    MGFGlassGroup(spacing: 8) {
+                        Button(selectedBottle == nil ? "Apply to All Bottles" : "Apply to \(selectedBottle!.lastPathComponent)") {
+                            model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
+                        }
+                        .mgfGlassButton(prominent: true)
+                        .disabled(model.busy)
+                        Button("Clear") {
+                            draft = CrossOverPlugins.BottleConfig()
+                            model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
+                        }
+                        .mgfGlassButton()
+                        .disabled(model.busy)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.busy)
                     Spacer()
-                    Button("Clear") {
-                        draft = CrossOverPlugins.BottleConfig()
-                        model.applyCrossOverPlugins(bottle: selectedBottle, config: draft)
-                    }
-                    .disabled(model.busy)
                 }
             }
             if !model.crossOverPluginsMessage.isEmpty {

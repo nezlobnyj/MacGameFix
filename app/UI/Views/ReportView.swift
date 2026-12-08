@@ -39,14 +39,17 @@ struct ReportView: View {
                 HStack {
                     TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
                     Spacer()
-                    Button("Rescan") { model.scanProbe() }
-                    Button("Continue…") {
-                        if let id = selection, let game = model.probeGames.first(where: { $0.id == id }) {
-                            openSelected(game)
+                    MGFGlassGroup(spacing: 8) {
+                        Button("Rescan") { model.scanProbe() }
+                            .mgfGlassButton()
+                        Button("Continue…") {
+                            if let id = selection, let game = model.probeGames.first(where: { $0.id == id }) {
+                                openSelected(game)
+                            }
                         }
+                        .mgfGlassButton(prominent: true)
+                        .disabled(selection == nil)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selection == nil)
                 }
                 Table(shown, selection: $selection) {
                     TableColumn("Game") { game in
@@ -157,6 +160,7 @@ struct ReportSheet: View {
                         Button("Save the Report and Open an Issue…") {
                             if let findings { model.probeReport(game, symptom: symptom, findings: findings) }
                         }
+                        .mgfGlassButton(prominent: true)
                         .disabled(findings == nil)
                     }
                 } header: {
@@ -170,7 +174,9 @@ struct ReportSheet: View {
             .formStyle(.grouped)
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .mgfGlassButton(prominent: true)
             }
             .padding(16)
         }

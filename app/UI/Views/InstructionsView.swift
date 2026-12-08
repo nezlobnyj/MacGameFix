@@ -124,7 +124,7 @@ struct InstructionsContent: View {
                 }
             }
             .padding(10)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+            .mgfGlassSurface(cornerRadius: 10)
         case .code(let s):
             HStack(alignment: .top, spacing: 10) {
                 Text(s).font(.system(.caption, design: .monospaced))
@@ -135,10 +135,11 @@ struct InstructionsContent: View {
                     NSPasteboard.general.setString(s, forType: .string)
                 }
                 .controlSize(.small)
+                .mgfGlassButton()
                 .help("Copies this line, to paste into the game's Launch Options in Steam.")
             }
             .padding(10)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+            .mgfGlassSurface(cornerRadius: 10)
         }
     }
 }
